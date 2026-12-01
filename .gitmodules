@@ -2,4 +2,3 @@
 	path = u-boot
 	url = https://github.com/u-boot/u-boot.git
 	shallow = true
-	ignore = all

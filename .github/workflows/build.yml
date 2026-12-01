@@ -41,13 +41,13 @@ jobs:
       - name: checkpatch (informational)
         continue-on-error: true
         run: |
-          cd u-boot
-          base=$(git -C .. ls-files -s u-boot | awk '{print $2}')
+          cd build/u-boot
+          base=$(git -C ../../u-boot rev-parse HEAD)
           ./scripts/checkpatch.pl --no-tree -g "$base"..HEAD
 
       - name: Build spacemit_k1_defconfig
         run: |
-          cd u-boot
+          cd build/u-boot
           make spacemit_k1_defconfig
           grep -q '^CONFIG_SPL_SPACEMIT_K1_DDR=y' .config
           make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
@@ -55,9 +55,9 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p out
-          cp u-boot/u-boot-spl-ddr.bin u-boot/spl/u-boot-spl u-boot/spl/u-boot-spl.map out/
+          cp build/u-boot/u-boot-spl-ddr.bin build/u-boot/spl/u-boot-spl build/u-boot/spl/u-boot-spl.map out/
           riscv64-linux-gnu-gcc --version | head -n1 > out/toolchain.txt
-          git -C u-boot log --oneline -4 > out/commits.txt
+          git -C build/u-boot log --oneline -4 > out/commits.txt
           (cd out && sha256sum u-boot-spl-ddr.bin > SHA256SUMS)
           cat out/toolchain.txt out/commits.txt out/SHA256SUMS
 

@@ -12,7 +12,8 @@ This repository does not carry a U-Boot fork. It holds:
 ```
 u-boot/           mainline U-Boot (submodule, pinned to the series' base)
 patches-k1-ddr/   the series, in git format-patch form
-apply.sh          checks out u-boot/ and applies the series with git am
+apply.sh          applies the series with git am into build/u-boot
+build/u-boot      (generated, ignored) worktree with the series applied
 ```
 
 Keeping only the patches means the series is always shown against a known
@@ -44,27 +45,25 @@ cd u-boot
 ./apply.sh
 ```
 
-`apply.sh` fetches the pinned submodule commit (shallow), checks it out and
-runs `git am --3way` for each patch, so `u-boot/` ends up with the series as
-three commits on top of the base. Options:
+`apply.sh` fetches the pinned submodule commit (shallow), creates a git
+worktree of it in `build/u-boot` and runs `git am --3way` for each patch
+there, so `build/u-boot` holds the series as three commits on top of the
+base. The worktree is recreated on every run. Options:
 
-- `./apply.sh --reset` discards local changes in `u-boot/` (and an
+- `./apply.sh --reset` discards local changes in `build/u-boot` (and an
   interrupted `git am`) before applying;
 - `./apply.sh <ref>` applies on another upstream ref instead, for example
   `./apply.sh main` or `./apply.sh v2027.01`.
 
-After applying, the submodule sits on local patch commits that do not exist
-upstream.
-`.gitmodules` sets `ignore = all`, so `git status`, `git commit -a` and
-GUI clients such as GitHub Desktop do not pick that up. Never run
-`git add u-boot`: it would pin the submodule to a local commit and every
-clone and CI run would fail to fetch it. Bump the pin only as described
-below.
+`u-boot/` itself always stays on the pinned upstream commit. If `git
+status` (or GitHub Desktop) ever shows `u-boot` as changed, do not commit
+it: a pin to a local commit cannot be fetched by clones or CI. Restore it
+with `git submodule update u-boot`.
 
 ## Building
 
 ```sh
-cd u-boot
+cd build/u-boot
 make spacemit_k1_defconfig
 make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
 ```
@@ -87,18 +86,19 @@ To send a new revision or move to a newer U-Boot:
 
 ```sh
 ./apply.sh v2027.01                   # or main; resolve with git am --continue
-# edit / rebase inside u-boot/, then regenerate the patches:
+# edit / rebase inside build/u-boot, then regenerate the patches:
 rm patches-k1-ddr/*.patch
-git -C u-boot format-patch -v3 --subject-prefix="RFC PATCH" --cover-letter \
-    --base=<base> -o ../patches-k1-ddr <base>..HEAD
+git -C build/u-boot format-patch -v3 --subject-prefix="RFC PATCH" --cover-letter \
+    --base=<base> -o ../../patches-k1-ddr <base>..HEAD
 (cd patches-k1-ddr && for f in v3-*; do mv "$f" "${f#v3-}"; done)
 ```
 
-Then pin the new base without touching the checkout, and commit it together
-with the regenerated patches:
+Then move the pin to the new base and commit it together with the
+regenerated patches:
 
 ```sh
-git update-index --cacheinfo 160000,$(git -C u-boot rev-parse <base>^{commit}),u-boot
+git -C u-boot checkout --detach <base>
+git add u-boot
 ```
 
 The `upstream-check` workflow tries the series on upstream `main` every week,

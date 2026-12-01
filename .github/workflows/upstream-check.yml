@@ -40,14 +40,14 @@ jobs:
           ref="${{ inputs.ref }}"
           ./apply.sh "${ref:-main}" || {
             echo "::error::series does not apply on upstream ${ref:-main}"
-            git -C u-boot am --show-current-patch=diff | head -n 40 || true
-            git -C u-boot diff --name-only --diff-filter=U || true
+            git -C build/u-boot am --show-current-patch=diff | head -n 40 || true
+            git -C build/u-boot diff --name-only --diff-filter=U || true
             exit 1
           }
 
       - name: Build
         run: |
-          cd u-boot
+          cd build/u-boot
           make spacemit_k1_defconfig
           make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
           ls -l u-boot-spl-ddr.bin
