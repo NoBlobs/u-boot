@@ -1,12 +1,8 @@
-From git@z Thu Jan  1 00:00:00 1970
+From 841f1b58ae087e60c10e653c7ee8fbb48fe1ff07 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:38 -0300
-Subject: [RFC PATCH 3/3] doc: spacemit: update K1 build instructions for native DDR init
-Message-ID: <20261121185739.531651-4-thallescampagnani@gmail.com>
-In-Reply-To: <20261121185739.531651-1-thallescampagnani@gmail.com>
-References: <20261121185739.531651-1-thallescampagnani@gmail.com>
-MIME-Version: 1.0
-Content-Transfer-Encoding: 8bit
+Subject: [RFC PATCH v2 3/3] doc: spacemit: update K1 build instructions for
+ native DDR init
 
 Update doc/board/spacemit/k1-spl.rst to reflect that SpacemiT K1 SPL
 builds now use the native open-source DDR driver
@@ -21,7 +17,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  1 file changed, 22 insertions(+), 27 deletions(-)
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 187eed56e8e..d65f34cd1e6 100644
+index 69ebfc5c..a0b24e4b 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -60,18 +60,18 @@ Default baudrate: 115200.
@@ -74,16 +70,16 @@ index 187eed56e8e..d65f34cd1e6 100644
  
  **4. Generate signed FSBL image**
  
-@@ -212,7 +207,7 @@ shows output like::
+@@ -211,7 +206,7 @@ shows output like::
+     Fail to detect board:-19
      vdd_core, value:900000
      vdd_1v8, value:1800000
-     vdd_1v8_mmc, value:1800000
 -    DDR firmware: [0xc0815840]:0xf0227179, size:0x8d98
 +    k1-ddr: LPDDR4X 8192 MB (2 CS) at 2400 MT/s (fp2)
      DDR is ready
      SPL: Unsupported Boot Device!
      SPL: failed to boot from all boot devices
-@@ -220,21 +215,21 @@ shows output like::
+@@ -219,21 +214,21 @@ shows output like::
  
  To walk through the key lines:
  
@@ -116,5 +112,4 @@ index 187eed56e8e..d65f34cd1e6 100644
  ~~~~~~~~~~~
 -- 
 2.56.1
-
 

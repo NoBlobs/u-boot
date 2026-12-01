@@ -1,13 +1,7 @@
-From git@z Thu Jan  1 00:00:00 1970
+From 569363690566477f14fce9ba150e1d89e75adaa1 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:36 -0300
-Subject: [RFC PATCH 1/3] ram: spacemit: add K1 DDR init native driver
-Message-ID: <20261121185739.531651-2-thallescampagnani@gmail.com>
-In-Reply-To: <20261121185739.531651-1-thallescampagnani@gmail.com>
-References: <20261121185739.531651-1-thallescampagnani@gmail.com>
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
+Subject: [RFC PATCH v2 1/3] ram: spacemit: add K1 DDR init native driver
 
 Add a clean-room, GPL-2.0-or-later LPDDR4/4X DDR controller and PHY
 initialization driver for the SpacemiT K1 SoC in SPL, replacing the
@@ -31,23 +25,23 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/Makefile                     |   1 +
  drivers/ram/Kconfig                  |   1 +
  drivers/ram/Makefile                 |   1 +
- drivers/ram/spacemit/Kconfig         |  10 +
- drivers/ram/spacemit/Makefile        |  10 +
+ drivers/ram/spacemit/Kconfig         |   9 +
+ drivers/ram/spacemit/Makefile        |   9 +
  drivers/ram/spacemit/k1_ddr_boot.c   | 300 +++++++++++++
  drivers/ram/spacemit/k1_ddr_boot.h   | 116 +++++
  drivers/ram/spacemit/k1_ddr_eye.c    | 438 +++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h    |  32 ++
- drivers/ram/spacemit/k1_ddr_init.c   | 617 ++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_init.c   | 622 ++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_init.h   |  62 +++
- drivers/ram/spacemit/k1_ddr_spl.c    | 117 +++++
+ drivers/ram/spacemit/k1_ddr_spl.c    | 116 +++++
  drivers/ram/spacemit/k1_ddr_tables.c | 213 +++++++++
  drivers/ram/spacemit/k1_ddr_tables.h |  86 ++++
  drivers/ram/spacemit/k1_ddrt.c       | 627 +++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddrt.h       | 116 +++++
- drivers/ram/spacemit/k1_ddrt_io.h    |  41 ++
+ drivers/ram/spacemit/k1_ddrt_io.h    |  40 ++
  drivers/ram/spacemit/k1_ddrt_priv.h  |  25 ++
  drivers/ram/spacemit/k1_ddrt_regs.h  | 277 ++++++++++++
- include/spacemit/k1_ddr.h            |  22 +
+ include/spacemit/k1_ddr.h            |  21 +
  21 files changed, 3114 insertions(+)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
@@ -68,7 +62,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 include/spacemit/k1_ddr.h
 
 diff --git a/board/spacemit/k1/MAINTAINERS b/board/spacemit/k1/MAINTAINERS
-index c1d6b8f3a1c..f0819ed60b8 100644
+index 3fd97fb6..8d98fbe0 100644
 --- a/board/spacemit/k1/MAINTAINERS
 +++ b/board/spacemit/k1/MAINTAINERS
 @@ -14,3 +14,5 @@ F:	drivers/pci/pcie_dw_spacemit.c
@@ -78,7 +72,7 @@ index c1d6b8f3a1c..f0819ed60b8 100644
 +F:	drivers/ram/spacemit/
 +F:	include/spacemit/k1_ddr.h
 diff --git a/drivers/Makefile b/drivers/Makefile
-index ff6853b06a2..af6606aac84 100644
+index ff6853b0..af6606aa 100644
 --- a/drivers/Makefile
 +++ b/drivers/Makefile
 @@ -66,6 +66,7 @@ obj-$(CONFIG_ARCH_IMX8M) += ddr/imx/imx8m/
@@ -90,7 +84,7 @@ index ff6853b06a2..af6606aac84 100644
  obj-$(CONFIG_SPL_MUSB_NEW) += usb/musb-new/
  obj-$(CONFIG_SPL_USB_GADGET) += usb/gadget/
 diff --git a/drivers/ram/Kconfig b/drivers/ram/Kconfig
-index acd6d9cfd6a..d3a4c6f8d27 100644
+index acd6d9cf..d3a4c6f8 100644
 --- a/drivers/ram/Kconfig
 +++ b/drivers/ram/Kconfig
 @@ -145,6 +145,7 @@ source "drivers/ram/octeon/Kconfig"
@@ -102,7 +96,7 @@ index acd6d9cfd6a..d3a4c6f8d27 100644
  source "drivers/ram/starfive/Kconfig"
  source "drivers/ram/sunxi/Kconfig"
 diff --git a/drivers/ram/Makefile b/drivers/ram/Makefile
-index 82afd5fcbcc..54710b6c89a 100644
+index 82afd5fc..54710b6c 100644
 --- a/drivers/ram/Makefile
 +++ b/drivers/ram/Makefile
 @@ -32,5 +32,6 @@ obj-$(CONFIG_ARCH_RENESAS) += renesas/
@@ -114,10 +108,10 @@ index 82afd5fcbcc..54710b6c89a 100644
  endif
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
 new file mode 100644
-index 00000000000..3e0e1737c70
+index 00000000..d6e34d76
 --- /dev/null
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,9 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +
 +config SPL_SPACEMIT_K1_DDR
@@ -127,13 +121,12 @@ index 00000000000..3e0e1737c70
 +	  Enable the native open-source LPDDR4/4X DDR controller and PHY
 +	  initialization driver in SPL for the SpacemiT K1 SoC, replacing
 +	  the external proprietary ddr_fw.bin blob.
-+
 diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
 new file mode 100644
-index 00000000000..e96d49d36c8
+index 00000000..9ff0d06b
 --- /dev/null
 +++ b/drivers/ram/spacemit/Makefile
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,9 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +
 +obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
@@ -143,10 +136,9 @@ index 00000000000..e96d49d36c8
 +	k1_ddr_eye.o \
 +	k1_ddr_boot.o \
 +	k1_ddr_spl.o
-+
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
 new file mode 100644
-index 00000000000..f5ba6c5cc3c
+index 00000000..f5ba6c5c
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.c
 @@ -0,0 +1,300 @@
@@ -452,7 +444,7 @@ index 00000000000..f5ba6c5cc3c
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.h b/drivers/ram/spacemit/k1_ddr_boot.h
 new file mode 100644
-index 00000000000..5171e6994a5
+index 00000000..5171e699
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.h
 @@ -0,0 +1,116 @@
@@ -574,7 +566,7 @@ index 00000000000..5171e6994a5
 +#endif /* K1_DDR_BOOT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
 new file mode 100644
-index 00000000000..92278e0bbbd
+index 00000000..92278e0b
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
 @@ -0,0 +1,438 @@
@@ -1018,7 +1010,7 @@ index 00000000000..92278e0bbbd
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.h b/drivers/ram/spacemit/k1_ddr_eye.h
 new file mode 100644
-index 00000000000..54549b33d30
+index 00000000..54549b33
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.h
 @@ -0,0 +1,32 @@
@@ -1056,10 +1048,10 @@ index 00000000000..54549b33d30
 +#endif /* K1_DDR_EYE_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
 new file mode 100644
-index 00000000000..d47c6ca4ac7
+index 00000000..96f21b77
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.c
-@@ -0,0 +1,617 @@
+@@ -0,0 +1,622 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1149,7 +1141,8 @@ index 00000000000..d47c6ca4ac7
 +	u32 v = 0;
 +
 +	/* reset values are not established: logged for the record only */
-+	k1_log(env, "k1-ddr: pmu before: cc_ap 0x%08x hw_slp 0x%08x clksel 0x%08x pll1 0x%08x 0x%08x mck 0x%08x\n",
++	k1_log(env,
++	       "k1-ddr: pmu before: cc_ap 0x%08x hw_slp 0x%08x clksel 0x%08x pll1 0x%08x 0x%08x mck 0x%08x\n",
 +	       k1_r32(k1_pmu(hw, K1_PMU_CC_AP)), k1_r32(k1_pmu(hw, K1_PMU_HW_SLP)),
 +	       k1_r32(k1_pmu(hw, K1_PMU_CLKSEL)),
 +	       k1_r32(k1_pmu(hw, K1_PMU_PLL1_CTL1)),
@@ -1383,7 +1376,8 @@ index 00000000000..d47c6ca4ac7
 +	const u32 pi_cfg = k1_r32(k1_mc(hw, K1_MC_PI_CFG));
 +	const u32 phy_init = k1_r32(hw->phy + K1_PHY_INIT);
 +
-+	k1_log(env, "k1-ddr: device init%s: status 0x%02x ctl_freq 0x%08x pi_cfg 0x%x phy_init 0x%x pi_status 0x%08x common 0x%08x\n",
++	k1_log(env,
++	       "k1-ddr: device init%s: status 0x%02x ctl_freq 0x%08x pi_cfg 0x%x phy_init 0x%x pi_status 0x%08x common 0x%08x\n",
 +	       x8 ? " x8" : "", k1_r32(k1_mc(hw, K1_MC_STATUS)), freq, pi_cfg,
 +	       phy_init, k1_r32(k1_mc(hw, K1_MC_PI_STATUS)),
 +	       k1_r32(hw->phy + K1_SLICE_COMMON0 + K1_COM_DS));
@@ -1600,10 +1594,12 @@ index 00000000000..d47c6ca4ac7
 +static void k1_dfc_regs_log(const struct k1_ddr_hw *hw, const char *when,
 +			    const struct k1_dfc_regs *r)
 +{
-+	k1_log(hw->env, "k1-ddr: dfc %s: status 0x%02x ctl0 0x%08x misc 0x%08x 0x148 0x%08x freq 0x%08x pi_cfg 0x%x pi_status 0x%08x\n",
++	k1_log(hw->env,
++	       "k1-ddr: dfc %s: status 0x%02x ctl0 0x%08x misc 0x%08x 0x148 0x%08x freq 0x%08x pi_cfg 0x%x pi_status 0x%08x\n",
 +	       when, r->status, r->ctl0, r->misc, r->pre, r->freq, r->pi_cfg,
 +	       r->pi_status);
-+	k1_log(hw->env, "k1-ddr: dfc %s: phy_init 0x%x cc_ap 0x%08x isr 0x%08x hw_slp 0x%08x clksel 0x%08x win ctl0 0x%08x\n",
++	k1_log(hw->env,
++	       "k1-ddr: dfc %s: phy_init 0x%x cc_ap 0x%08x isr 0x%08x hw_slp 0x%08x clksel 0x%08x win ctl0 0x%08x\n",
 +	       when, r->phy_init, r->cc_ap, r->isr, r->hw_slp, r->clksel,
 +	       r->win_ctl0);
 +}
@@ -1669,7 +1665,8 @@ index 00000000000..d47c6ca4ac7
 +	const u32 st = k1_r32(k1_mc(hw, K1_MC_STATUS));
 +	const u32 clk = k1_r32(k1_pmu(hw, K1_PMU_CLKSEL));
 +
-+	k1_log(env, "k1-ddr: DFC fp%u in %u us: ctl_freq 0x%08x pi_cfg 0x%x status 0x%02x clksel 0x%08x\n",
++	k1_log(env,
++	       "k1-ddr: DFC fp%u in %u us: ctl_freq 0x%08x pi_cfg 0x%x status 0x%02x clksel 0x%08x\n",
 +	       fp, (u32)(k1_now(env) - t0), freq, pi_cfg, st, clk);
 +	if ((freq & K1_FREQ_FP_MASK) != (k1_freq_bank(fp) & K1_FREQ_FP_MASK) ||
 +	    ((pi_cfg & K1_PI_CFG_SEL_MASK) >> K1_PI_CFG_SEL_SHIFT) != fp ||
@@ -1679,7 +1676,7 @@ index 00000000000..d47c6ca4ac7
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_init.h b/drivers/ram/spacemit/k1_ddr_init.h
 new file mode 100644
-index 00000000000..4cfabdae74f
+index 00000000..4cfabdae
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.h
 @@ -0,0 +1,62 @@
@@ -1747,10 +1744,10 @@ index 00000000000..4cfabdae74f
 +#endif /* K1_DDR_INIT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
 new file mode 100644
-index 00000000000..d5dda2b9050
+index 00000000..be9caef2
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,116 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1867,10 +1864,9 @@ index 00000000000..d5dda2b9050
 +		 rep.byte_mode ? ", x8" : "", cfg.data_rate, rep.final_pp);
 +	return 0;
 +}
-+
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.c b/drivers/ram/spacemit/k1_ddr_tables.c
 new file mode 100644
-index 00000000000..e001da8a522
+index 00000000..e001da8a
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.c
 @@ -0,0 +1,213 @@
@@ -2089,7 +2085,7 @@ index 00000000000..e001da8a522
 +};
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.h b/drivers/ram/spacemit/k1_ddr_tables.h
 new file mode 100644
-index 00000000000..fbdc067de45
+index 00000000..fbdc067d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.h
 @@ -0,0 +1,86 @@
@@ -2181,7 +2177,7 @@ index 00000000000..fbdc067de45
 +#endif /* K1_DDR_TABLES_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt.c b/drivers/ram/spacemit/k1_ddrt.c
 new file mode 100644
-index 00000000000..1ac51701d5b
+index 00000000..1ac51701
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.c
 @@ -0,0 +1,627 @@
@@ -2814,7 +2810,7 @@ index 00000000000..1ac51701d5b
 +}
 diff --git a/drivers/ram/spacemit/k1_ddrt.h b/drivers/ram/spacemit/k1_ddrt.h
 new file mode 100644
-index 00000000000..97a1933405b
+index 00000000..97a19334
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.h
 @@ -0,0 +1,116 @@
@@ -2936,10 +2932,10 @@ index 00000000000..97a1933405b
 +#endif /* K1_DDRT_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_io.h b/drivers/ram/spacemit/k1_ddrt_io.h
 new file mode 100644
-index 00000000000..13699ac1d34
+index 00000000..540b305d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_io.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,40 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Copyright (C) 2026 Thalles Campagnani */
 +#ifndef K1_DDRT_IO_H
@@ -2980,10 +2976,9 @@ index 00000000000..13699ac1d34
 +}
 +
 +#endif /* K1_DDRT_IO_H */
-+
 diff --git a/drivers/ram/spacemit/k1_ddrt_priv.h b/drivers/ram/spacemit/k1_ddrt_priv.h
 new file mode 100644
-index 00000000000..63efde5efa5
+index 00000000..63efde5e
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_priv.h
 @@ -0,0 +1,25 @@
@@ -3014,7 +3009,7 @@ index 00000000000..63efde5efa5
 +#endif /* K1_DDRT_PRIV_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
 new file mode 100644
-index 00000000000..cc5bcf59561
+index 00000000..cc5bcf59
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_regs.h
 @@ -0,0 +1,277 @@
@@ -3297,10 +3292,10 @@ index 00000000000..cc5bcf59561
 +#endif /* K1_DDRT_REGS_H */
 diff --git a/include/spacemit/k1_ddr.h b/include/spacemit/k1_ddr.h
 new file mode 100644
-index 00000000000..96d9cc338b0
+index 00000000..e9ac258b
 --- /dev/null
 +++ b/include/spacemit/k1_ddr.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,21 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Copyright (C) 2026 Thalles Campagnani
@@ -3322,8 +3317,6 @@ index 00000000000..96d9cc338b0
 +int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4);
 +
 +#endif /* _SPACEMIT_K1_DDR_H */
-+
 -- 
 2.56.1
-
 

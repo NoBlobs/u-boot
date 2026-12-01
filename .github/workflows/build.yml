@@ -42,7 +42,7 @@ jobs:
         continue-on-error: true
         run: |
           cd u-boot
-          base=$(git -C .. ls-tree HEAD u-boot | awk '{print $3}')
+          base=$(git -C .. ls-files -s u-boot | awk '{print $2}')
           ./scripts/checkpatch.pl --no-tree -g "$base"..HEAD
 
       - name: Build spacemit_k1_defconfig

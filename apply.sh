@@ -24,6 +24,11 @@ for a in "$@"; do
 	esac
 done
 
+# An interrupted git am would block the submodule checkout below.
+if [ $reset -eq 1 ] && [ -e u-boot/.git ]; then
+	git -C u-boot am --abort 2>/dev/null || true
+fi
+
 git submodule update --init --depth 1 u-boot
 
 if [ -n "$(git -C u-boot status --porcelain)" ] || \
@@ -42,8 +47,8 @@ if [ -n "$ref" ]; then
 	git -C u-boot fetch --depth 50 origin "$ref"
 	base=$(git -C u-boot rev-parse FETCH_HEAD)
 else
-	base=$(git ls-tree HEAD u-boot 2>/dev/null | awk '{print $3}')
-	[ -n "$base" ] || base=$(git ls-files -s u-boot | awk '{print $2}')
+	# the pinned upstream commit, as recorded in the index
+	base=$(git ls-files -s u-boot | awk '{print $2}')
 fi
 git -C u-boot checkout -q --detach "$base"
 

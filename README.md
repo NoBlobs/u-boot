@@ -21,8 +21,10 @@ rebase of the patches, not a merge into a long-lived fork.
 
 ## The series
 
-[RFC PATCH 0/3] posted to the U-Boot list on 2026-11-21:
-<https://lore.kernel.org/u-boot/20261121185739.531651-1-thallescampagnani@gmail.com/>
+**RFC v2** (not yet posted). v1 was posted to the U-Boot list on
+2026-11-21:
+<https://lore.kernel.org/u-boot/20261121185739.531651-1-thallescampagnani@gmail.com/>.
+The cover letter lists what changed in v2.
 
 | Patch | Subject |
 |-------|---------|
@@ -31,7 +33,8 @@ rebase of the patches, not a merge into a long-lived fork.
 | 0002 | riscv: spacemit: k1: use native SPL DDR driver instead of blob |
 | 0003 | doc: spacemit: update K1 build instructions for native DDR init |
 
-Base: **v2027.01-rc2** (`ecdcf9e365df`). The series applies cleanly there.
+Base: **v2027.01-rc3** (`ee1b3477e3af`). The series applies cleanly there
+and on upstream `main` as of 2026-12-01.
 
 ## Applying
 
@@ -48,11 +51,13 @@ three commits on top of the base. Options:
 - `./apply.sh --reset` discards local changes in `u-boot/` (and an
   interrupted `git am`) before applying;
 - `./apply.sh <ref>` applies on another upstream ref instead, for example
-  `./apply.sh main` or `./apply.sh v2027.01-rc3`.
+  `./apply.sh main` or `./apply.sh v2027.01`.
 
 After applying, `git status` here shows `u-boot` as modified, because the
-submodule now sits on the local patch commits. That is expected; do not
-`git add u-boot` unless you are bumping the base (see below).
+submodule now sits on the local patch commits. That is expected. **Never
+`git add u-boot` (or `git commit -a`) in that state**: it would pin the
+submodule to a local commit that does not exist upstream, and every clone
+and CI run would fail to fetch it. Bump the pin only as described below.
 
 ## Building
 
@@ -79,27 +84,34 @@ Host notes:
 To send a new revision or move to a newer U-Boot:
 
 ```sh
-./apply.sh v2027.01-rc3               # or main; resolve with git am --continue
+./apply.sh v2027.01                   # or main; resolve with git am --continue
 # edit / rebase inside u-boot/, then regenerate the patches:
-git -C u-boot format-patch --cover-letter -o ../patches-k1-ddr -v2 <base>..HEAD
+rm patches-k1-ddr/*.patch
+git -C u-boot format-patch -v3 --subject-prefix="RFC PATCH" --cover-letter \
+    --base=<base> -o ../patches-k1-ddr <base>..HEAD
+(cd patches-k1-ddr && for f in v3-*; do mv "$f" "${f#v3-}"; done)
 ```
 
-When the new base is final, pin it by checking out the base commit in
-`u-boot/` and committing the gitlink (`git add u-boot`) together with the
-regenerated patches.
+Then pin the new base without touching the checkout, and commit it together
+with the regenerated patches:
+
+```sh
+git update-index --cacheinfo 160000,$(git -C u-boot rev-parse <base>^{commit}),u-boot
+```
 
 The `upstream-check` workflow tries the series on upstream `main` every week,
 so drift is reported before a rebase is due.
 
 ## Status
 
-- RFC v1. On v2027.01-rc3 and current `main`, patches 1 and 2 still apply
-  (with 3-way merge); patch 3 conflicts in `doc/board/spacemit/k1-spl.rst`
-  and needs a rebase.
-- To fix in v2: `git diff --check` reports a blank line at end of file in
-  five new files (`drivers/ram/spacemit/{Kconfig,Makefile,k1_ddr_spl.c,k1_ddrt_io.h}`,
-  `include/spacemit/k1_ddr.h`); `checkpatch.pl` warns about five lines over
-  100 columns and two `#ifdef`s that could be `IS_ENABLED()`.
+- RFC v2, build-tested on v2027.01-rc3 with `CONFIG_SPL_SPACEMIT_K1_DDR`
+  enabled (default) and disabled (legacy `ddr_fw.bin` path). Not yet re-run
+  on silicon; v1 was tested on two BPI-F3 boards (see the cover letter).
+- `git diff --check` is clean. `checkpatch.pl` gives one warning, "does
+  MAINTAINERS need updating?", on patch 1: the new files are listed in
+  `board/spacemit/k1/MAINTAINERS`, which checkpatch does not read, and the
+  top-level `RISC-V SPACEMIT` entry already matches them through
+  `N: spacemit`.
 
 ## License
 
