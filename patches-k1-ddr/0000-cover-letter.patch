@@ -1,0 +1,102 @@
+From git@z Thu Jan  1 00:00:00 1970
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 21 Nov 2026 15:57:35 -0300
+Subject: [RFC PATCH 0/3] ram: spacemit: add native open-source K1 DDR init driver
+Message-ID: <20261121185739.531651-1-thallescampagnani@gmail.com>
+MIME-Version: 1.0
+Content-Transfer-Encoding: 8bit
+
+This RFC series adds a clean-room, GPL-2.0-or-later LPDDR4/4X DDR
+controller and PHY initialization driver for the SpacemiT K1 SoC in
+U-Boot SPL, removing the requirement for the external proprietary
+ddr_fw.bin binary blob.
+
+Hardware documentation and clean-room specification:
+  https://github.com/NoBlobs/SpacemiT_K1_DDR
+
+Summary of changes:
+- Patch 1/3 adds the native driver under drivers/ram/spacemit/
+  (CONFIG_SPL_SPACEMIT_K1_DDR): PLL1/PLL2 setup, MC/PHY Device_Init,
+  MR8 geometry/density detection (x8/x16), address map, hardware DFC
+  table, PI write-leveling/read-gate + independent memory-pattern Vref
+  and per-DQ eye centering, and automatic rate fallback
+  (2666->2400->1066, 2133/1333->1200->1066, 2400/1200->1066).
+- Patch 2/3 wires CONFIG_SPL_SPACEMIT_K1_DDR=y into spacemit_k1_defconfig
+  and board/spacemit/k1/spl.c, omitting the ddr_fw.bin binman blob by
+  default while keeping the legacy external blob path optional.
+- Patch 3/3 updates doc/board/spacemit/k1-spl.rst.
+
+Testing:
+- Banana Pi BPI-F3 (8 GiB Samsung LPDDR4X, dual-rank x16) and
+  Banana Pi BPI-F3 (16 GiB Micron LPDDR4X, dual-rank x8) across
+  1066..2666 MT/s.
+- Native SPL built from this series (without DDR_FW_FILE) booted on the
+  16 GiB BPI-F3 via FDL (2400 MT/s, 16384 MB detected, "DDR is ready",
+  handed off to OpenSBI + U-Boot).
+- Linux 6.6.63 multi-core memory soak up to 8 GiB (4x2048 MiB) passed
+  with 0 errors.
+- LPDDR4 (non-X) and native single-rank x16 paths are enabled in code
+  but untested on silicon.
+
+Questions for reviewers:
+1. Should CONFIG_SPL_SPACEMIT_K1_DDR be called directly from
+   board/spacemit/k1/spl.c as in this RFC, or converted to a UCLASS_RAM
+   DM driver with a DT node?
+2. Should the legacy external ddr_fw.bin path remain behind Kconfig
+   during transition, or be removed?
+
+Thalles Campagnani (3):
+  ram: spacemit: add K1 DDR init native driver
+  riscv: spacemit: k1: use native SPL DDR driver instead of blob
+  doc: spacemit: update K1 build instructions for native DDR init
+
+ arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi |   2 +
+ arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |   2 +
+ board/spacemit/k1/MAINTAINERS             |   2 +
+ board/spacemit/k1/Makefile                |   2 +
+ board/spacemit/k1/spl.c                   |  46 +-
+ configs/spacemit_k1_defconfig             |   1 +
+ doc/board/spacemit/k1-spl.rst             |  49 +-
+ drivers/Makefile                          |   1 +
+ drivers/ram/Kconfig                       |   1 +
+ drivers/ram/Makefile                      |   1 +
+ drivers/ram/spacemit/Kconfig              |  10 +
+ drivers/ram/spacemit/Makefile             |  10 +
+ drivers/ram/spacemit/k1_ddr_boot.c        | 300 +++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.h        | 116 ++++
+ drivers/ram/spacemit/k1_ddr_eye.c         | 438 +++++++++++++++
+ drivers/ram/spacemit/k1_ddr_eye.h         |  32 ++
+ drivers/ram/spacemit/k1_ddr_init.c        | 617 +++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_init.h        |  62 +++
+ drivers/ram/spacemit/k1_ddr_spl.c         | 117 ++++
+ drivers/ram/spacemit/k1_ddr_tables.c      | 213 ++++++++
+ drivers/ram/spacemit/k1_ddr_tables.h      |  86 +++
+ drivers/ram/spacemit/k1_ddrt.c            | 627 ++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddrt.h            | 116 ++++
+ drivers/ram/spacemit/k1_ddrt_io.h         |  41 ++
+ drivers/ram/spacemit/k1_ddrt_priv.h       |  25 +
+ drivers/ram/spacemit/k1_ddrt_regs.h       | 277 ++++++++++
+ include/spacemit/k1_ddr.h                 |  22 +
+ 27 files changed, 3179 insertions(+), 37 deletions(-)
+ create mode 100644 drivers/ram/spacemit/Kconfig
+ create mode 100644 drivers/ram/spacemit/Makefile
+ create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_boot.h
+ create mode 100644 drivers/ram/spacemit/k1_ddr_eye.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_eye.h
+ create mode 100644 drivers/ram/spacemit/k1_ddr_init.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_init.h
+ create mode 100644 drivers/ram/spacemit/k1_ddr_spl.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tables.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tables.h
+ create mode 100644 drivers/ram/spacemit/k1_ddrt.c
+ create mode 100644 drivers/ram/spacemit/k1_ddrt.h
+ create mode 100644 drivers/ram/spacemit/k1_ddrt_io.h
+ create mode 100644 drivers/ram/spacemit/k1_ddrt_priv.h
+ create mode 100644 drivers/ram/spacemit/k1_ddrt_regs.h
+ create mode 100644 include/spacemit/k1_ddr.h
+
+-- 
+2.56.1
+
+

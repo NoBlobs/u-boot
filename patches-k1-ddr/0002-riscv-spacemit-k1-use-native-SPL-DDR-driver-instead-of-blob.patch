@@ -1,0 +1,196 @@
+From git@z Thu Jan  1 00:00:00 1970
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 21 Nov 2026 15:57:37 -0300
+Subject: [RFC PATCH 2/3] riscv: spacemit: k1: use native SPL DDR driver instead of blob
+Message-ID: <20261121185739.531651-3-thallescampagnani@gmail.com>
+In-Reply-To: <20261121185739.531651-1-thallescampagnani@gmail.com>
+References: <20261121185739.531651-1-thallescampagnani@gmail.com>
+MIME-Version: 1.0
+Content-Transfer-Encoding: 8bit
+
+Enable CONFIG_SPL_SPACEMIT_K1_DDR by default in spacemit_k1_defconfig
+and call spacemit_k1_ddr_init() directly from ddr_early_init() in
+board/spacemit/k1/spl.c, passing cs_num, data_rate and the LPDDR4/4X
+type read from the board EEPROM.
+When CONFIG_SPL_SPACEMIT_K1_DDR is enabled, omit the external ddr_fw.bin
+blob from the K1 binman u-boot-spl-ddr section and skip the ddr_fw.bin
+placeholder rule in board/spacemit/k1/Makefile. Disabling the Kconfig
+option preserves the legacy external ddr_fw.bin path.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi |  2 +
+ arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |  2 +
+ board/spacemit/k1/Makefile                |  2 +
+ board/spacemit/k1/spl.c                   | 46 ++++++++++++++++++-----
+ configs/spacemit_k1_defconfig             |  1 +
+ 5 files changed, 43 insertions(+), 10 deletions(-)
+
+diff --git a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
+index 3077cdee55d..2c35e23393a 100644
+--- a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
++++ b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
+@@ -106,11 +106,13 @@
+ 		u-boot-spl {
+ 		};
+ 
++#ifndef CONFIG_SPL_SPACEMIT_K1_DDR
+ 		ddr-fw {
+ 			type = "blob";
+ 			filename = "ddr_fw.bin";
+ 			align = <64>;
+ 		};
++#endif
+ 
+ 		u-boot-any {
+ 			type = "section";
+diff --git a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
+index d6299c96949..a14242297b6 100644
+--- a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
++++ b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
+@@ -144,11 +144,13 @@
+ 		u-boot-spl {
+ 		};
+ 
++#ifndef CONFIG_SPL_SPACEMIT_K1_DDR
+ 		ddr-fw {
+ 			type = "blob";
+ 			filename = "ddr_fw.bin";
+ 			align = <64>;
+ 		};
++#endif
+ 
+ 		u-boot-any {
+ 			type = "section";
+diff --git a/board/spacemit/k1/Makefile b/board/spacemit/k1/Makefile
+index a57af2e1f08..8bbd1bef68e 100644
+--- a/board/spacemit/k1/Makefile
++++ b/board/spacemit/k1/Makefile
+@@ -6,6 +6,7 @@
+ obj-y := board.o
+ obj-$(CONFIG_SPL_BUILD) += spl.o
+ 
++ifndef CONFIG_SPL_SPACEMIT_K1_DDR
+ DDR_FW_SRC ?= $(DDR_FW_FILE)
+ FW_TARGET = $(objtree)/ddr_fw.bin
+ 
+@@ -26,3 +27,4 @@ $(FW_TARGET): FORCE
+ 	fi
+ 
+ clean-files += $(FW_TARGET)
++endif
+diff --git a/board/spacemit/k1/spl.c b/board/spacemit/k1/spl.c
+index 0ce0a811830..b8e1432020f 100644
+--- a/board/spacemit/k1/spl.c
++++ b/board/spacemit/k1/spl.c
+@@ -12,12 +12,14 @@
+ #include <configs/k1.h>
+ #include <dm/device.h>
+ #include <dm/uclass.h>
++#include <hang.h>
+ #include <i2c.h>
+ #include <linux/bitfield.h>
+ #include <linux/ctype.h>
+ #include <linux/delay.h>
+ #include <log.h>
+ #include <power/regulator.h>
++#include <spacemit/k1_ddr.h>
+ #include <spi_flash.h>
+ #include <spl.h>
+ #include <tlv_eeprom.h>
+@@ -80,8 +82,10 @@ struct ddr_cfg {
+ 	u8      type[I2C_BUF_SIZE];
+ };
+ 
++#if !IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR)
+ binman_sym_declare(ulong, ddr_fw, image_pos);
+ binman_sym_declare(ulong, ddr_fw, size);
++#endif
+ 
+ char product_name[I2C_BUF_SIZE] = "k1";
+ 
+@@ -378,36 +382,58 @@ int read_ddr_info(struct ddr_cfg *cfg)
+ 	return 0;
+ }
+ 
+-void ddr_early_init(void)
++static void ddr_init_from_blob(const struct ddr_cfg *cfg)
+ {
++#if !IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR)
+ 	void __iomem *src, *dst;
+ 	ulong pos, size;
+-	struct ddr_cfg cfg;
+ 	ddr_init_func_t ddr_init;
+ 
+ 	pos = binman_sym(ulong, ddr_fw, image_pos);
+ 	size = binman_sym(ulong, ddr_fw, size);
+ 	src = (void __iomem *)pos;
+ 	dst = (void __iomem *)(DDR_FIRMWARE_BASE);
+-	log_info("DDR firmware: [0x%lx]:0x%x, size:0x%lx\n", pos, readl(src), size);
++	log_info("DDR firmware: [0x%lx]:0x%x, size:0x%lx\n",
++		 pos, readl(src), size);
+ 	/* The appended firmware may overlap its fixed execution address. */
+ 	memmove((u8 *)dst, (u8 *)src, size);
+ 	size = round_up(size, 64);
+ 	/*
+-	 * Ensure the just-written DDR firmware bytes are observable in the
+-	 * instruction stream. RISC-V's fence.i alone is sufficient for the
+-	 * single-hart SPL case; skip flush_dcache_range as cbo.flush may
+-	 * trap on our current privilege state.
++	 * Ensure the just-written DDR firmware bytes are observable in
++	 * the instruction stream. RISC-V's fence.i alone is sufficient
++	 * for the single-hart SPL case; skip flush_dcache_range as
++	 * cbo.flush may trap on our current privilege state.
+ 	 */
+ 	asm volatile ("fence.i" ::: "memory");
+ 
+-	read_ddr_info(&cfg);
+ 	ddr_init = (ddr_init_func_t)DDR_FIRMWARE_BASE;
+ #ifdef DEBUG
+-	ddr_init(0xc0000000, cfg.cs_num, cfg.data_rate, puts);
++	ddr_init(0xc0000000, cfg->cs_num, cfg->data_rate, puts);
+ #else
+-	ddr_init(0xc0000000, cfg.cs_num, cfg.data_rate, NULL);
++	ddr_init(0xc0000000, cfg->cs_num, cfg->data_rate, NULL);
+ #endif
++#endif
++}
++
++void ddr_early_init(void)
++{
++	struct ddr_cfg cfg;
++
++	read_ddr_info(&cfg);
++
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR)) {
++		bool is_lpddr4 = !strcasecmp((const char *)cfg.type, "LPDDR4");
++		int ret;
++
++		ret = spacemit_k1_ddr_init(cfg.cs_num, cfg.data_rate,
++					   is_lpddr4);
++		if (ret) {
++			log_err("DDR init failed (%d)\n", ret);
++			hang();
++		}
++	} else {
++		ddr_init_from_blob(&cfg);
++	}
+ 	/*
+ 	 * The DDR firmware leaves the CS1 map valid on single-rank boards too,
+ 	 * and dram_init() adds up every valid map.
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index b8f777e89c1..f99d5c7daa1 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -104,6 +104,7 @@ CONFIG_DM_REGULATOR=y
+ CONFIG_SPL_DM_REGULATOR=y
+ CONFIG_DM_REGULATOR_FIXED=y
+ CONFIG_DM_REGULATOR_SPACEMIT_P1=y
++CONFIG_SPL_SPACEMIT_K1_DDR=y
+ CONFIG_DEBUG_UART_NS16550=y
+ CONFIG_DEBUG_UART_SHIFT=2
+ CONFIG_DEBUG_UART_ANNOUNCE=y
+-- 
+2.56.1
+
+
