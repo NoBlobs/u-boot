@@ -60,6 +60,17 @@ status` (or GitHub Desktop) ever shows `u-boot` as changed, do not commit
 it: a pin to a local commit cannot be fetched by clones or CI. Restore it
 with `git submodule update u-boot`.
 
+## Prebuilt SPL
+
+The `build` workflow publishes `u-boot-spl-ddr.bin` (with `SHA256SUMS`) in
+[Releases](https://github.com/NoBlobs/u-boot/releases):
+
+- **nightly**: pre-release rebuilt on every push to `main`;
+- **v\***: a fixed release for each `v*` tag (`git tag v2 && git push origin v2`).
+
+The image is the unsigned first stage from `spacemit_k1_defconfig`; it must be
+signed before the BootROM accepts it.
+
 ## Building
 
 ```sh
