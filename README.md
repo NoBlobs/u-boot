@@ -53,11 +53,13 @@ three commits on top of the base. Options:
 - `./apply.sh <ref>` applies on another upstream ref instead, for example
   `./apply.sh main` or `./apply.sh v2027.01`.
 
-After applying, `git status` here shows `u-boot` as modified, because the
-submodule now sits on the local patch commits. That is expected. **Never
-`git add u-boot` (or `git commit -a`) in that state**: it would pin the
-submodule to a local commit that does not exist upstream, and every clone
-and CI run would fail to fetch it. Bump the pin only as described below.
+After applying, the submodule sits on local patch commits that do not exist
+upstream.
+`.gitmodules` sets `ignore = all`, so `git status`, `git commit -a` and
+GUI clients such as GitHub Desktop do not pick that up. Never run
+`git add u-boot`: it would pin the submodule to a local commit and every
+clone and CI run would fail to fetch it. Bump the pin only as described
+below.
 
 ## Building
 
