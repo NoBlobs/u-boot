@@ -1,0 +1,95 @@
+From d875f71df0c4afbdfe4f924d3f22a762de22a346 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 2 Dec 2026 03:32:54 -0300
+Subject: [PATCH 9/9] riscv: spacemit: k1: enable USB keyboard input
+
+Enable USB_KEYBOARD, start USB before the autoboot delay (preboot
+"usb start", the default with USB_KEYBOARD) and add usbkbd to stdin, so
+that a USB keyboard can stop autoboot and drive the U-Boot console, and
+EFI applications such as GRUB can read it through the EFI console.
+
+The 1a2c:0023 keyboard sends no report while idle, so usb_kbd timed
+out probing it and rejected it ("Failed to get keyboard state"). Give
+it USB_HID_QUIRK_POLL_NO_REPORT_IDLE, as Apple and Keychron keyboards
+have.
+
+Known issue: the xHCI driver ignores nonblocking interrupt transfers,
+so every poll of a keyboard with nothing to report waits for
+XHCI_TIMEOUT (5 s). The autoboot delay and GRUB become very slow. This
+needs nonblocking interrupt polling in xHCI first.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ common/usb_kbd.c              | 8 ++++++++
+ configs/spacemit_k1_defconfig | 2 ++
+ include/configs/k1.h          | 7 +++++--
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/common/usb_kbd.c b/common/usb_kbd.c
+index 25d8a0dff..ce983727b 100644
+--- a/common/usb_kbd.c
++++ b/common/usb_kbd.c
+@@ -36,6 +36,9 @@
+ 
+ #define USB_VENDOR_ID_KEYCHRON	0x3434
+ 
++#define USB_VENDOR_ID_CHINA_RESOURCE_SEMICO	0x1a2c
++#define USB_DEVICE_ID_CHINA_RESOURCE_SEMICO_0023	0x0023
++
+ #define USB_HID_QUIRK_POLL_NO_REPORT_IDLE	BIT(0)
+ 
+ /*
+@@ -524,6 +527,11 @@ static int usb_kbd_probe_dev(struct usb_device *dev, unsigned int ifnum)
+ 	case USB_VENDOR_ID_KEYCHRON:
+ 		quirks |= USB_HID_QUIRK_POLL_NO_REPORT_IDLE;
+ 		break;
++	case USB_VENDOR_ID_CHINA_RESOURCE_SEMICO:
++		if (dev->descriptor.idProduct ==
++		    USB_DEVICE_ID_CHINA_RESOURCE_SEMICO_0023)
++			quirks |= USB_HID_QUIRK_POLL_NO_REPORT_IDLE;
++		break;
+ 	default:
+ 		break;
+ 	}
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index 20dd26fc3..f74c51c94 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -37,6 +37,7 @@ CONFIG_SPL_HAS_LOAD_FIT_ADDRESS=y
+ CONFIG_SPL_LOAD_FIT_ADDRESS=0x08000000
+ CONFIG_BOOTSTD_DEFAULTS=y
+ CONFIG_OF_BOARD_SETUP=y
++CONFIG_USE_PREBOOT=y
+ CONFIG_SYS_CBSIZE=256
+ CONFIG_SYS_PBSIZE=276
+ # CONFIG_BOARD_INIT is not set
+@@ -116,6 +117,7 @@ CONFIG_USB=y
+ CONFIG_USB_XHCI_HCD=y
+ CONFIG_USB_DWC3=y
+ CONFIG_USB_DWC3_GENERIC=y
++CONFIG_USB_KEYBOARD=y
+ CONFIG_USB_ONBOARD_HUB=y
+ CONFIG_VIDEO=y
+ CONFIG_VIDEO_DAMAGE=y
+diff --git a/include/configs/k1.h b/include/configs/k1.h
+index d858e2556..b48e409b0 100644
+--- a/include/configs/k1.h
++++ b/include/configs/k1.h
+@@ -17,9 +17,12 @@
+ #define RISCV_MMODE_TIMER_FREQ	    24000000
+ #define RISCV_SMODE_TIMER_FREQ	    24000000
+ 
+-/* console on serial and, when a display is connected, on HDMI */
++/*
++ * Console on serial and, when a display is connected, on HDMI; input also
++ * from a USB keyboard
++ */
+ #define CFG_EXTRA_ENV_SETTINGS \
+-	"stdin=serial\0" \
++	"stdin=serial,usbkbd\0" \
+ 	"stdout=serial,vidconsole\0" \
+ 	"stderr=serial,vidconsole\0"
+ 
+-- 
+2.56.1
+

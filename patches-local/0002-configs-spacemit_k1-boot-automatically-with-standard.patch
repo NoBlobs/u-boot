@@ -1,0 +1,62 @@
+From 47359c57e3b0435b6835e581592672aca4a482d3 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 13:02:37 -0300
+Subject: [PATCH 2/9] configs: spacemit_k1: boot automatically with standard
+ boot (UEFI)
+
+Enable BOOTSTD_DEFAULTS, which sets bootcmd to "bootflow scan". After
+the boot delay U-Boot now looks for an operating system on its own, the
+way PC firmware does: the EFI boot manager (Boot#### variables) first,
+then EFI/BOOT/BOOTRISCV64.EFI and extlinux.conf on each disk (eMMC, SD,
+NVMe, USB storage), then the network.
+
+The options it implies (EFI partitions, FAT, ext4, USB storage, hush)
+leave the explicit list in the defconfig, which is regenerated with
+savedefconfig.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ configs/spacemit_k1_defconfig | 7 +------
+ 1 file changed, 1 insertion(+), 6 deletions(-)
+
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index 59ea6e788..cc387ea6c 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -35,7 +35,7 @@ CONFIG_STACK_SIZE=0x100000
+ CONFIG_FIT=y
+ CONFIG_SPL_HAS_LOAD_FIT_ADDRESS=y
+ CONFIG_SPL_LOAD_FIT_ADDRESS=0x08000000
+-CONFIG_SUPPORT_RAW_INITRD=y
++CONFIG_BOOTSTD_DEFAULTS=y
+ CONFIG_OF_BOARD_SETUP=y
+ CONFIG_SYS_CBSIZE=256
+ CONFIG_SYS_PBSIZE=276
+@@ -51,7 +51,6 @@ CONFIG_SPL_DM_RESET=y
+ CONFIG_SPL_POWER=y
+ CONFIG_SPL_SPI_LOAD=y
+ CONFIG_SYS_SPI_U_BOOT_OFFS=0x000a0000
+-CONFIG_HUSH_PARSER=y
+ CONFIG_CMD_TLV_EEPROM=y
+ CONFIG_SPL_CMD_TLV_EEPROM=y
+ CONFIG_CMD_MEMINFO=y
+@@ -61,9 +60,6 @@ CONFIG_CMD_MMC=y
+ CONFIG_CMD_PCI=y
+ CONFIG_CMD_SPI=y
+ CONFIG_CMD_USB=y
+-CONFIG_CMD_EXT4=y
+-CONFIG_CMD_FAT=y
+-CONFIG_EFI_PARTITION=y
+ CONFIG_OF_UPSTREAM=y
+ CONFIG_OF_LIST="spacemit/k1-bananapi-f3 spacemit/k1-musepi-pro"
+ CONFIG_MULTI_DTB_FIT=y
+@@ -117,6 +113,5 @@ CONFIG_USB=y
+ CONFIG_USB_XHCI_HCD=y
+ CONFIG_USB_DWC3=y
+ CONFIG_USB_DWC3_GENERIC=y
+-CONFIG_USB_STORAGE=y
+ CONFIG_USB_ONBOARD_HUB=y
+ CONFIG_SPL_LIB_RATIONAL=y
+-- 
+2.56.1
+

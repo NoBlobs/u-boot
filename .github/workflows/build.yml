@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Apply the K1 native DDR series on the pinned U-Boot submodule, build the
-# SpacemiT K1 SPL and publish u-boot-spl-ddr.bin:
-#   - every run: as a workflow artifact (with ELF, map and build info);
+# Apply the K1 native DDR series on the pinned U-Boot submodule, build upstream
+# OpenSBI and U-Boot, and assemble the whole K1 boot chain (tools/bootchain.sh):
+# bootinfo, signed FSBL, u-boot.itb (U-Boot + OpenSBI + DTBs) and ready-to-write
+# SD card / SPI NOR images. Published:
+#   - every run: as a workflow artifact (plus ELF, map and build info);
 #   - push to main: as the rolling pre-release "nightly" (replaced each time);
 #   - push of a v* tag: as a versioned release.
 name: build
@@ -15,6 +17,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # upstream OpenSBI release built into u-boot.itb (generic platform, has K1)
+  OPENSBI_REF: v1.9
 
 concurrency:
   group: build-${{ github.ref }}
@@ -32,7 +38,7 @@ jobs:
             build-essential gcc-riscv64-linux-gnu bc bison flex \
             libssl-dev libgnutls28-dev uuid-dev \
             python3 python3-dev python3-setuptools python3-pyelftools swig \
-            git perl ca-certificates
+            git perl openssl gdisk ca-certificates
           git config --global --add safe.directory '*'
           git config --global user.name ci
           git config --global user.email ci@localhost
@@ -49,25 +55,54 @@ jobs:
           base=$(git -C ../../u-boot rev-parse HEAD)
           ./scripts/checkpatch.pl --no-tree -g "$base"..HEAD
 
+      - name: Build OpenSBI ${{ env.OPENSBI_REF }}
+        run: |
+          git clone --depth 1 -b "$OPENSBI_REF" \
+            https://github.com/riscv-software-src/opensbi.git build/opensbi
+          make -C build/opensbi PLATFORM=generic \
+            CROSS_COMPILE=riscv64-linux-gnu- -j"$(nproc)"
+
       - name: Build spacemit_k1_defconfig
         run: |
           cd build/u-boot
           make spacemit_k1_defconfig
           grep -q '^CONFIG_SPL_SPACEMIT_K1_DDR=y' .config
-          make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
+          make CROSS_COMPILE=riscv64-linux-gnu- -j"$(nproc)" \
+            OPENSBI="$GITHUB_WORKSPACE/build/opensbi/build/platform/generic/firmware/fw_dynamic.bin"
+
+      - name: Assemble boot chain
+        run: tools/bootchain.sh build/u-boot out/release
 
       - name: Collect artifacts
         run: |
-          mkdir -p out
-          cp build/u-boot/u-boot-spl-ddr.bin build/u-boot/spl/u-boot-spl build/u-boot/spl/u-boot-spl.map out/
-          riscv64-linux-gnu-gcc --version | head -n1 > out/toolchain.txt
+          cp build/u-boot/spl/u-boot-spl.bin out/release/
+          cp build/opensbi/build/platform/generic/firmware/fw_dynamic.bin out/release/
+          # The images stay as separate assets; the parts they are made of go
+          # into one zip (with their own SHA256SUMS) instead of loose files.
+          (
+            cd out/release
+            parts="FSBL.bin u-boot.itb bootinfo_emmc.bin bootinfo_sd.bin
+                   bootinfo_spinor.bin fw_dynamic.bin u-boot-spl.bin"
+            sha256sum -- $parts > SHA256SUMS
+            zip -q -X k1-bootchain-components.zip $parts SHA256SUMS
+            rm -- $parts SHA256SUMS
+            sha256sum -- * > SHA256SUMS
+          )
+          unzip -l out/release/k1-bootchain-components.zip
+          mkdir -p out/debug
+          cp build/u-boot/spl/u-boot-spl build/u-boot/spl/u-boot-spl.map \
+             build/u-boot/u-boot build/u-boot/u-boot.map \
+             build/opensbi/build/platform/generic/firmware/fw_dynamic.elf out/debug/
+          {
+            riscv64-linux-gnu-gcc --version | head -n1
+            echo "OpenSBI $OPENSBI_REF ($(git -C build/opensbi rev-parse --short HEAD))"
+          } > out/toolchain.txt
           git -C build/u-boot log --oneline -4 > out/commits.txt
-          (cd out && sha256sum u-boot-spl-ddr.bin > SHA256SUMS)
-          cat out/toolchain.txt out/commits.txt out/SHA256SUMS
+          cat out/toolchain.txt out/commits.txt out/release/SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
-          name: u-boot-spl-k1-${{ github.sha }}
+          name: k1-bootchain-${{ github.sha }}
           path: out/
           if-no-files-found: error
 
@@ -85,17 +120,37 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: u-boot-spl-k1-${{ github.sha }}
+          name: k1-bootchain-${{ github.sha }}
           path: dist
 
       - name: Write release notes
         run: |
           {
-            echo "SpacemiT K1 U-Boot SPL with the native DDR init driver (no ddr_fw.bin blob)."
+            echo "SpacemiT K1 boot chain from mainline U-Boot with the native DDR init driver (no ddr_fw.bin blob) and upstream OpenSBI ${OPENSBI_REF}."
             echo
-            echo "\`u-boot-spl-ddr.bin\` is the unsigned first stage built from \`spacemit_k1_defconfig\`; sign it before the BootROM can boot it."
+            echo "| File | What | Where |"
+            echo "|------|------|-------|"
+            echo "| \`emmc-boot0.img\` | bootinfo + FSBL + u-boot.itb | eMMC boot0 (user area stays free for a GPT with an ESP) |"
+            echo "| \`sdcard.img\` | bootinfo + GPT + FSBL + u-boot.itb | write to the start of an SD card |"
+            echo "| \`spinor.img\` | bootinfo + FSBL + u-boot.itb | SPI NOR offset 0 |"
+            echo "| \`k1-bootchain-components.zip\` | the parts of the images, below, with their SHA256SUMS | to flash or replace one part |"
+            echo "| \`SHA256SUMS\` | checksums of the files above | - |"
             echo
-            echo "Built from ${GITHUB_SHA} with $(cat dist/toolchain.txt)."
+            echo "\`k1-bootchain-components.zip\` contains:"
+            echo
+            echo "| File | What | Where |"
+            echo "|------|------|-------|"
+            echo "| \`FSBL.bin\` | signed SPL (BootROM first stage) | SD/eMMC/NOR FSBL slot, or \`fastboot stage\` |"
+            echo "| \`u-boot.itb\` | U-Boot + OpenSBI + DTBs (BPI-F3, MusePi Pro) | eMMC boot0 0x40000, SD/eMMC partition 4, SPI NOR 0xa0000 |"
+            echo "| \`bootinfo_sd.bin\` / \`_emmc\` / \`_spinor\` | BootROM boot info (80 B) | offset 0 of the boot medium (eMMC: boot0) |"
+            echo "| \`fw_dynamic.bin\` | OpenSBI (already inside u-boot.itb) | - |"
+            echo "| \`u-boot-spl.bin\` | SPL unsigned | - |"
+            echo
+            echo "U-Boot boots on its own with UEFI (\`bootflow scan\`): EFI boot manager first, then \`EFI/BOOT/BOOTRISCV64.EFI\` or extlinux on eMMC, SD, NVMe and USB."
+            echo
+            echo "\`FSBL.bin\` is signed with SpacemiT's public default keys, so it only boots on boards without secure boot fused (such as the BPI-F3)."
+            echo
+            echo "Built from ${GITHUB_SHA} with $(paste -sd ";" dist/toolchain.txt | sed "s/;/, /g")."
             echo
             echo '```'
             cat dist/commits.txt
@@ -107,9 +162,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/u-boot-spl-ddr.bin dist/SHA256SUMS --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/u-boot-spl-ddr.bin dist/SHA256SUMS \
+            gh release create "$GITHUB_REF_NAME" dist/release/* \
               --title "${GITHUB_REF_NAME#v}" --notes-file notes.md --latest
           fi
 
@@ -119,6 +174,6 @@ jobs:
           short=$(echo "$GITHUB_SHA" | cut -c1-7)
           gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
           gh api -X DELETE "repos/${GH_REPO}/git/refs/tags/nightly" 2>/dev/null || true
-          gh release create nightly dist/u-boot-spl-ddr.bin dist/SHA256SUMS \
+          gh release create nightly dist/release/* \
             --prerelease --target "$GITHUB_SHA" \
             --title "nightly (main @ ${short})" --notes-file notes.md

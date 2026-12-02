@@ -1,0 +1,194 @@
+From f68e7770e57bc2f48b1de7fdf3a43207335f6911 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 13:56:22 -0300
+Subject: [PATCH 6/9] riscv: spacemit: k1: enable HDMI output
+
+Describe the K1 power domains, the DPU and the HDMI transmitter (with
+the HDMI pin group) for the BPI-F3 and MusePi Pro, using the vendor
+layout and the mainline APMU clock and reset. Enable the drivers, send
+the console to HDMI as well as the serial port, and reserve the
+framebuffer in the device tree handed to the OS, so that an EFI loader
+can keep using it through GOP and Linux through efifb.
+
+The framebuffer is in cached RAM, so every video sync flushes it from
+the CPU caches. Enable VIDEO_DAMAGE so that a sync only flushes the
+regions that changed, rather than the whole 8 MiB framebuffer.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/cpu/k1/dram.c                  | 12 +++-
+ arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi |  1 +
+ arch/riscv/dts/k1-hdmi-u-boot.dtsi        | 70 +++++++++++++++++++++++
+ arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |  1 +
+ configs/spacemit_k1_defconfig             |  6 ++
+ include/configs/k1.h                      |  6 ++
+ 6 files changed, 94 insertions(+), 2 deletions(-)
+ create mode 100644 arch/riscv/dts/k1-hdmi-u-boot.dtsi
+
+diff --git a/arch/riscv/cpu/k1/dram.c b/arch/riscv/cpu/k1/dram.c
+index 2893bc6b9..f66757425 100644
+--- a/arch/riscv/cpu/k1/dram.c
++++ b/arch/riscv/cpu/k1/dram.c
+@@ -79,12 +79,20 @@ int ft_board_setup(void *blob, struct bd_info *bd)
+ {
+ 	u64 start[CONFIG_NR_DRAM_BANKS];
+ 	u64 size[CONFIG_NR_DRAM_BANKS];
+-	int i;
++	int i, ret;
+ 
+ 	for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++) {
+ 		start[i] = gd->dram[i].start;
+ 		size[i] = gd->dram[i].size;
+ 	}
+ 
+-	return fdt_fixup_memory_banks(blob, start, size, CONFIG_NR_DRAM_BANKS);
++	ret = fdt_fixup_memory_banks(blob, start, size, CONFIG_NR_DRAM_BANKS);
++	if (ret)
++		return ret;
++
++	/* keep the boot framebuffer (EFI GOP / efifb) away from the OS */
++	if (CONFIG_IS_ENABLED(VIDEO))
++		ret = fdt_add_fb_mem_rsv(blob);
++
++	return ret;
+ }
+diff --git a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
+index cfb10df73..da7a363e5 100644
+--- a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
++++ b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "binman.dtsi"
++#include "k1-hdmi-u-boot.dtsi"
+ 
+ / {
+ 	memory@0 {
+diff --git a/arch/riscv/dts/k1-hdmi-u-boot.dtsi b/arch/riscv/dts/k1-hdmi-u-boot.dtsi
+new file mode 100644
+index 000000000..f256140c7
+--- /dev/null
++++ b/arch/riscv/dts/k1-hdmi-u-boot.dtsi
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SpacemiT K1 HDMI output for U-Boot: power domain, DPU and HDMI
++ * transmitter. Node layout and values from SpacemiT's vendor U-Boot
++ * (arch/riscv/dts/k1-x.dtsi and k1-x_pinctrl.dtsi, branch k1-bl-v2.2.y),
++ * with clocks and resets from the mainline APMU syscon.
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#include <dt-bindings/clock/spacemit,k1-syscon.h>
++#include <dt-bindings/power/spacemit-k1-pmu.h>
++
++/ {
++	soc {
++		k1_pmu: power-management@d4050000 {
++			compatible = "spacemit,k1x-pm-domain";
++			reg = <0x0 0xd4050000 0x0 0x3004>,
++			      <0x0 0xd4282800 0x0 0x400>;
++			#power-domain-cells = <1>;
++		};
++
++		dpu: display-controller@c0440000 {
++			compatible = "spacemit,dpu";
++			reg = <0x0 0xc0440000 0x0 0x2a000>;
++			/* bound before relocation, so that its framebuffer is reserved */
++			bootph-some-ram;
++
++			port {
++				dpu_out_hdmi: endpoint {
++					remote-endpoint = <&hdmi_in_dpu>;
++				};
++			};
++		};
++
++		hdmi: hdmi@c0400500 {
++			compatible = "spacemit,hdmi";
++			reg = <0x0 0xc0400500 0x0 0x200>;
++			clocks = <&syscon_apmu CLK_HDMI>;
++			resets = <&syscon_apmu RESET_HDMI>;
++			power-domains = <&k1_pmu K1_PMU_HDMI_PWR_DOMAIN>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&hdmi_0_cfg>;
++
++			ports {
++				port {
++					hdmi_in_dpu: endpoint {
++						remote-endpoint = <&dpu_out_hdmi>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&pinctrl {
++	hdmi_0_cfg: hdmi-0-cfg {
++		hdmi-0-ddc-pins {
++			pinmux = <K1_PADCONF(86, 1)>,	/* hdmi_tx_hscl */
++				 <K1_PADCONF(87, 1)>;	/* hdmi_tx_hsda */
++			bias-pull-up = <0>;
++		};
++
++		hdmi-0-cec-hpd-pins {
++			pinmux = <K1_PADCONF(88, 1)>,	/* hdmi_tx_hcec */
++				 <K1_PADCONF(89, 1)>;	/* hdmi_tx_pdp */
++			bias-pull-down;
++		};
++	};
++};
+diff --git a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
+index af87fbc6d..58c468e6b 100644
+--- a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
++++ b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
+@@ -5,6 +5,7 @@
+ 
+ #include <dt-bindings/clock/spacemit,k1-syscon.h>
+ #include "binman.dtsi"
++#include "k1-hdmi-u-boot.dtsi"
+ 
+ / {
+ 	aliases {
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index cc387ea6c..cd3c44284 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -94,6 +94,8 @@ CONFIG_PHY_SPACEMIT_K1_USB2=y
+ CONFIG_PINCTRL=y
+ CONFIG_PINCONF=y
+ CONFIG_PINCTRL_SPACEMIT_K1=y
++CONFIG_POWER_DOMAIN=y
++CONFIG_SPACEMIT_K1_POWER_DOMAIN=y
+ CONFIG_DM_PMIC=y
+ CONFIG_PMIC_SPACEMIT_P1=y
+ CONFIG_DM_REGULATOR=y
+@@ -114,4 +116,8 @@ CONFIG_USB_XHCI_HCD=y
+ CONFIG_USB_DWC3=y
+ CONFIG_USB_DWC3_GENERIC=y
+ CONFIG_USB_ONBOARD_HUB=y
++CONFIG_VIDEO=y
++CONFIG_VIDEO_DAMAGE=y
++CONFIG_SYS_WHITE_ON_BLACK=y
++CONFIG_VIDEO_SPACEMIT=y
+ CONFIG_SPL_LIB_RATIONAL=y
+diff --git a/include/configs/k1.h b/include/configs/k1.h
+index e09c35949..d858e2556 100644
+--- a/include/configs/k1.h
++++ b/include/configs/k1.h
+@@ -17,4 +17,10 @@
+ #define RISCV_MMODE_TIMER_FREQ	    24000000
+ #define RISCV_SMODE_TIMER_FREQ	    24000000
+ 
++/* console on serial and, when a display is connected, on HDMI */
++#define CFG_EXTRA_ENV_SETTINGS \
++	"stdin=serial\0" \
++	"stdout=serial,vidconsole\0" \
++	"stderr=serial,vidconsole\0"
++
+ #endif /* __CONFIG_H */
+-- 
+2.56.1
+

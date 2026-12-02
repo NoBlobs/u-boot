@@ -1,0 +1,332 @@
+From 6a3bf0df99acc805e0463a2766db5f765855936f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 13:56:22 -0300
+Subject: [PATCH 4/9] power: domain: add SpacemiT K1 power domain driver
+
+Port the K1 power domain driver from SpacemiT's vendor U-Boot
+(uboot-2022.10, branch k1-bl-v2.2.y, drivers/power/domain/
+k1x-power-domain.c). It switches the VPU, GPU, LCD, ISP, audio, GNSS and
+HDMI domains through the APMU, with the vendor's register layout and
+power-on/off sequences. The domain IDs follow the vendor binding.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/power/domain/Kconfig                  |   7 +
+ drivers/power/domain/Makefile                 |   1 +
+ .../power/domain/spacemit-k1-power-domain.c   | 244 ++++++++++++++++++
+ include/dt-bindings/power/spacemit-k1-pmu.h   |  22 ++
+ 4 files changed, 274 insertions(+)
+ create mode 100644 drivers/power/domain/spacemit-k1-power-domain.c
+ create mode 100644 include/dt-bindings/power/spacemit-k1-pmu.h
+
+diff --git a/drivers/power/domain/Kconfig b/drivers/power/domain/Kconfig
+index 13a661ce0..0f30b97bc 100644
+--- a/drivers/power/domain/Kconfig
++++ b/drivers/power/domain/Kconfig
+@@ -125,6 +125,13 @@ config SCMI_POWER_DOMAIN
+ 	  Enable power domain implementation based on SCMI power domain
+ 	  management protocol.
+ 
++config SPACEMIT_K1_POWER_DOMAIN
++	bool "Enable the SpacemiT K1 power domain driver"
++	depends on POWER_DOMAIN && REGMAP
++	help
++	  Power domain driver for the SpacemiT K1 SoC (VPU, GPU, LCD, ISP,
++	  audio, GNSS and HDMI domains), ported from SpacemiT's vendor U-Boot.
++
+ config TEGRA186_POWER_DOMAIN
+ 	bool "Enable Tegra186 BPMP-based power domain driver"
+ 	depends on TEGRA186_BPMP
+diff --git a/drivers/power/domain/Makefile b/drivers/power/domain/Makefile
+index 3b816ed3b..ef2f60327 100644
+--- a/drivers/power/domain/Makefile
++++ b/drivers/power/domain/Makefile
+@@ -29,6 +29,7 @@ obj-$(CONFIG_RENESAS_R8A78000_POWER_DOMAIN) += renesas-r8a78000-power-domain.o
+ obj-$(CONFIG_SANDBOX_POWER_DOMAIN) += sandbox-power-domain.o
+ obj-$(CONFIG_SANDBOX_POWER_DOMAIN) += sandbox-power-domain-test.o
+ obj-$(CONFIG_SCMI_POWER_DOMAIN) += scmi-power-domain.o
++obj-$(CONFIG_SPACEMIT_K1_POWER_DOMAIN) += spacemit-k1-power-domain.o
+ obj-$(CONFIG_TEGRA186_POWER_DOMAIN) += tegra186-power-domain.o
+ obj-$(CONFIG_TI_OMAP_PRM_POWER_DOMAIN) += ti-omap-prm.o
+ obj-$(CONFIG_TI_POWER_DOMAIN) += ti-power-domain.o
+diff --git a/drivers/power/domain/spacemit-k1-power-domain.c b/drivers/power/domain/spacemit-k1-power-domain.c
+new file mode 100644
+index 000000000..ecdde52c2
+--- /dev/null
++++ b/drivers/power/domain/spacemit-k1-power-domain.c
+@@ -0,0 +1,244 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SpacemiT K1 power domains
++ *
++ * Ported from SpacemiT's vendor U-Boot (uboot-2022.10, branch k1-bl-v2.2.y,
++ * drivers/power/domain/k1x-power-domain.c).
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#include <dm.h>
++#include <errno.h>
++#include <log.h>
++#include <power-domain-uclass.h>
++#include <regmap.h>
++#include <dt-bindings/power/spacemit-k1-pmu.h>
++#include <linux/delay.h>
++
++#define MPMU_REGMAP_INDEX	0
++#define APMU_REGMAP_INDEX	1
++#define MAX_REGMAP		2
++
++#define APMU_POWER_STATUS_REG	0xf0
++
++struct k1_pd_desc {
++	int reg_pwr_ctrl;
++	int bit_hw_mode;
++	int bit_sleep2;
++	int bit_sleep1;
++	int bit_isolation;
++	int bit_auto_pwr_on;
++	int bit_hw_pwr_stat;
++	int bit_pwr_stat;
++	int use_hw;
++};
++
++struct k1_pd_priv {
++	struct regmap *regmap[MAX_REGMAP];
++	const struct k1_pd_desc *desc;
++};
++
++static const struct k1_pd_desc k1_pd_desc[K1_PMU_NR_DOMAINS] = {
++	[K1_PMU_VPU_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0xa8,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_pwr_stat = 1,
++		.bit_hw_pwr_stat = 9,
++	},
++	[K1_PMU_GPU_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0xd0,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_pwr_stat = 0,
++	},
++	[K1_PMU_LCD_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0x380,
++		.bit_hw_mode = 4,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_auto_pwr_on = 0,
++		.bit_pwr_stat = 4,
++		.bit_hw_pwr_stat = 12,
++		.use_hw = 1,
++	},
++	[K1_PMU_ISP_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0x37c,
++		.bit_hw_mode = 4,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_auto_pwr_on = 0,
++		.bit_pwr_stat = 2,
++		.bit_hw_pwr_stat = 10,
++	},
++	[K1_PMU_AUD_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0x378,
++		.bit_hw_mode = 4,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_auto_pwr_on = 0,
++		.bit_pwr_stat = 3,
++		.bit_hw_pwr_stat = 11,
++		.use_hw = 1,
++	},
++	[K1_PMU_GNSS_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0x13c,
++		.bit_hw_mode = 4,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_auto_pwr_on = 0,
++		.bit_pwr_stat = 6,
++		.bit_hw_pwr_stat = 14,
++	},
++	[K1_PMU_HDMI_PWR_DOMAIN] = {
++		.reg_pwr_ctrl = 0x3f4,
++		.bit_hw_mode = 4,
++		.bit_sleep2 = 3,
++		.bit_sleep1 = 2,
++		.bit_isolation = 1,
++		.bit_auto_pwr_on = 0,
++		.bit_pwr_stat = 7,
++		.bit_hw_pwr_stat = 15,
++		.use_hw = 1,
++	},
++};
++
++static void k1_pd_set(struct regmap *apmu, const struct k1_pd_desc *d, u32 bits)
++{
++	u32 val;
++
++	regmap_read(apmu, d->reg_pwr_ctrl, &val);
++	regmap_write(apmu, d->reg_pwr_ctrl, val | bits);
++}
++
++static void k1_pd_clr(struct regmap *apmu, const struct k1_pd_desc *d, u32 bits)
++{
++	u32 val;
++
++	regmap_read(apmu, d->reg_pwr_ctrl, &val);
++	regmap_write(apmu, d->reg_pwr_ctrl, val & ~bits);
++}
++
++static int k1_pd_wait(struct regmap *apmu, u32 bit, bool on)
++{
++	int loop;
++	u32 val;
++
++	for (loop = 10000; loop >= 0; --loop) {
++		regmap_read(apmu, APMU_POWER_STATUS_REG, &val);
++		if (!!(val & BIT(bit)) == on)
++			return 0;
++		udelay(6);
++	}
++
++	return -ETIMEDOUT;
++}
++
++static int k1_pd_on(struct power_domain *pd)
++{
++	struct k1_pd_priv *priv = dev_get_priv(pd->dev);
++	const struct k1_pd_desc *d = &priv->desc[pd->id];
++	struct regmap *apmu = priv->regmap[APMU_REGMAP_INDEX];
++	u32 val;
++	int ret;
++
++	regmap_read(apmu, APMU_POWER_STATUS_REG, &val);
++	if (val & BIT(d->bit_pwr_stat))
++		return 0;
++
++	if (!d->use_hw) {
++		/* software sequence: power on, then drop isolation */
++		k1_pd_set(apmu, d, BIT(d->bit_sleep1));
++		udelay(25);
++		k1_pd_set(apmu, d, BIT(d->bit_sleep2) | BIT(d->bit_sleep1));
++		udelay(25);
++		k1_pd_set(apmu, d, BIT(d->bit_isolation));
++		udelay(15);
++		ret = k1_pd_wait(apmu, d->bit_pwr_stat, true);
++	} else {
++		/* hardware sequence */
++		k1_pd_set(apmu, d, BIT(d->bit_auto_pwr_on) | BIT(d->bit_hw_mode));
++		udelay(310);
++		ret = k1_pd_wait(apmu, d->bit_hw_pwr_stat, true);
++	}
++
++	if (ret)
++		log_err("k1-pd: power-on of domain %lu timed out\n", pd->id);
++
++	return ret;
++}
++
++static int k1_pd_off(struct power_domain *pd)
++{
++	struct k1_pd_priv *priv = dev_get_priv(pd->dev);
++	const struct k1_pd_desc *d = &priv->desc[pd->id];
++	struct regmap *apmu = priv->regmap[APMU_REGMAP_INDEX];
++
++	if (!d->use_hw) {
++		k1_pd_clr(apmu, d, BIT(d->bit_isolation));
++		udelay(15);
++		k1_pd_clr(apmu, d, BIT(d->bit_sleep1) | BIT(d->bit_sleep2));
++		udelay(15);
++		return k1_pd_wait(apmu, d->bit_pwr_stat, false);
++	}
++
++	k1_pd_clr(apmu, d, BIT(d->bit_auto_pwr_on) | BIT(d->bit_hw_mode));
++	udelay(30);
++
++	return k1_pd_wait(apmu, d->bit_hw_pwr_stat, false);
++}
++
++static int k1_pd_of_xlate(struct power_domain *pd,
++			  struct ofnode_phandle_args *args)
++{
++	if (args->args_count < 1 || args->args[0] >= K1_PMU_NR_DOMAINS ||
++	    !k1_pd_desc[args->args[0]].reg_pwr_ctrl)
++		return -EINVAL;
++
++	pd->id = args->args[0];
++
++	return 0;
++}
++
++static int k1_pd_probe(struct udevice *dev)
++{
++	struct k1_pd_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	priv->desc = k1_pd_desc;
++
++	ret = regmap_init_mem_index(dev_ofnode(dev),
++				    &priv->regmap[MPMU_REGMAP_INDEX], 0);
++	if (ret)
++		return ret;
++
++	return regmap_init_mem_index(dev_ofnode(dev),
++				     &priv->regmap[APMU_REGMAP_INDEX], 1);
++}
++
++static const struct power_domain_ops k1_pd_ops = {
++	.on = k1_pd_on,
++	.off = k1_pd_off,
++	.of_xlate = k1_pd_of_xlate,
++};
++
++static const struct udevice_id k1_pd_ids[] = {
++	{ .compatible = "spacemit,k1x-pm-domain" },
++	{ }
++};
++
++U_BOOT_DRIVER(spacemit_k1_power_domain) = {
++	.name = "spacemit-k1-power-domain",
++	.id = UCLASS_POWER_DOMAIN,
++	.of_match = k1_pd_ids,
++	.probe = k1_pd_probe,
++	.priv_auto = sizeof(struct k1_pd_priv),
++	.ops = &k1_pd_ops,
++};
+diff --git a/include/dt-bindings/power/spacemit-k1-pmu.h b/include/dt-bindings/power/spacemit-k1-pmu.h
+new file mode 100644
+index 000000000..eb6936205
+--- /dev/null
++++ b/include/dt-bindings/power/spacemit-k1-pmu.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * SpacemiT K1 power domain IDs, as used by SpacemiT's vendor U-Boot
++ * (include/dt-bindings/power-domain/k1x-pmu.h).
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#ifndef __DT_BINDINGS_POWER_SPACEMIT_K1_PMU_H
++#define __DT_BINDINGS_POWER_SPACEMIT_K1_PMU_H
++
++#define K1_PMU_VPU_PWR_DOMAIN	0
++#define K1_PMU_GPU_PWR_DOMAIN	1
++#define K1_PMU_LCD_PWR_DOMAIN	2
++#define K1_PMU_ISP_PWR_DOMAIN	3
++#define K1_PMU_AUD_PWR_DOMAIN	4
++#define K1_PMU_GNSS_PWR_DOMAIN	5
++#define K1_PMU_HDMI_PWR_DOMAIN	6
++
++#define K1_PMU_NR_DOMAINS	7
++
++#endif
+-- 
+2.56.1
+

@@ -1,20 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Thalles Campagnani <thallescampagnani@gmail.com>
 #
-# Apply the K1 native DDR series on mainline U-Boot, as commits (git am), in
-# a separate worktree: build/u-boot. The u-boot/ submodule itself is left on
-# the pinned upstream commit, so committing in this repository never records
-# a local commit as the submodule pin.
+# Apply the K1 native DDR series (patches-k1-ddr/), then patches by other
+# authors taken from the mailing list (patches-community/), then this
+# repository's local board patches (patches-local/) on mainline U-Boot, as
+# commits (git am), in a separate worktree: build/u-boot. The u-boot/
+# submodule itself is left on the pinned upstream commit, so committing in
+# this repository never records a local commit as the submodule pin.
 #
 #   ./apply.sh            apply on the pinned submodule commit
 #   ./apply.sh <ref>      apply on another upstream ref (tag/branch/sha),
 #                         fetched from the submodule's remote
 #   ./apply.sh --reset    discard local changes in build/u-boot first
+#   ./apply.sh --series-only   apply patches-k1-ddr/ only
 set -eu
 
 top=$(cd "$(dirname "$0")" && pwd)
 cd "$top"
-patches="$top/patches-k1-ddr"
+dirs="$top/patches-k1-ddr $top/patches-community $top/patches-local"
 work="$top/build/u-boot"
 reset=0
 ref=
@@ -22,7 +26,8 @@ ref=
 for a in "$@"; do
 	case "$a" in
 	--reset) reset=1 ;;
-	-h|--help) sed -n '3,12p' "$0"; exit 0 ;;
+	--series-only) dirs="$top/patches-k1-ddr" ;;
+	-h|--help) sed -n '4,16p' "$0"; exit 0 ;;
 	*) ref=$a ;;
 	esac
 done
@@ -56,11 +61,13 @@ git -C "$work" config user.name >/dev/null 2>&1 || \
 git -C "$work" config user.email >/dev/null 2>&1 || \
 	git -C "$work" config user.email "apply.sh@localhost"
 
-set -- "$patches"/[0-9][0-9][0-9][0-9]-*.patch
-for p in "$@"; do
-	case "$(basename "$p")" in 0000-*) continue ;; esac
-	echo "applying $(basename "$p")"
-	git -C "$work" am -q --3way --committer-date-is-author-date "$p"
+for d in $dirs; do
+	for p in "$d"/[0-9][0-9][0-9][0-9]-*.patch; do
+		[ -e "$p" ] || continue
+		case "$(basename "$p")" in 0000-*) continue ;; esac
+		echo "applying $(basename "$d")/$(basename "$p")"
+		git -C "$work" am -q --3way --committer-date-is-author-date "$p"
+	done
 done
 
 echo

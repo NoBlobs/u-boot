@@ -1,0 +1,47 @@
+From ea53d1ff246b8387fedc77d1c995c88c7b99133b Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 23:04:56 -0300
+Subject: [PATCH 3/9] mmc: spacemit: use CMD23 for multi-block transfers
+
+Announce the block count with CMD23 (SET_BLOCK_COUNT) before multi-block
+reads and writes, instead of ending them with CMD12 (STOP_TRANSMISSION).
+
+On the BPI-F3 eMMC in HS400 mode, the controller sometimes receives the
+response to the CMD12 that ends a multi-block read with a CRC error,
+usually together with a command index error (interrupt status
+0x000a8001 or 0x00028001), although the data itself was read correctly.
+The read is then reported as failed with "mmc fail to send stop cmd".
+GRUB, which loads the kernel and initrd through EFI block I/O in 32 KiB
+reads, issues thousands of them per boot and fails to boot when one
+fails.
+
+The rate depends on what else the board does. On plain v2027.01-rc3
+with the vendor DDR firmware, 48 kernel and initrd loads by GRUB and two
+ext4load runs gave two failures; with an HDMI output enabled, the same
+48 loads gave 24.
+
+With CMD23 the card ends the transfer by itself and no CMD12 is sent;
+the same loads ran without a failure, with and without the HDMI output.
+The MMC core already drops CMD23 for cards that do not support it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/mmc/spacemit_sdhci.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/mmc/spacemit_sdhci.c b/drivers/mmc/spacemit_sdhci.c
+index fdedb9a30..701d620e2 100644
+--- a/drivers/mmc/spacemit_sdhci.c
++++ b/drivers/mmc/spacemit_sdhci.c
+@@ -604,7 +604,7 @@ static int spacemit_sdhci_probe(struct udevice *dev)
+ 	/* Set quirks */
+ 	host->quirks = SDHCI_QUIRK_WAIT_SEND_CMD |
+ 		       SDHCI_QUIRK_32BIT_DMA_ADDR;
+-	host->host_caps = MMC_MODE_HS | MMC_MODE_HS_52MHz;
++	host->host_caps = MMC_MODE_HS | MMC_MODE_HS_52MHz | MMC_CAP_CMD23;
+ 	host->max_clk = plat->cfg.f_max;
+ 
+ 	plat->cfg.f_min = SDHC_MIN_CLOCK;
+-- 
+2.56.1
+

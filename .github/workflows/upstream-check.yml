@@ -50,4 +50,4 @@ jobs:
           cd build/u-boot
           make spacemit_k1_defconfig
           make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
-          ls -l u-boot-spl-ddr.bin
+          ls -l spl/u-boot-spl.bin u-boot.itb

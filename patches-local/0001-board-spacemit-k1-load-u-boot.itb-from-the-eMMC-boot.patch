@@ -1,0 +1,255 @@
+From ac4b33c70a8086c4593ef8bd386958acc218f864 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 13:02:16 -0300
+Subject: [PATCH 1/9] board: spacemit: k1: load u-boot.itb from the eMMC boot
+ partition
+
+Allow the whole firmware (bootinfo, FSBL and u-boot.itb) to live in an
+eMMC boot hardware partition, so the user area is free for the operating
+system, like a PC with a GPT and an EFI system partition.
+
+When SPL boots from eMMC and the boot partition holds a FIT at sector
+0x200 (256 KiB), right after the FSBL slot described by bootinfo_emmc,
+SPL loads u-boot.itb from there. The boot partition is boot1 if that is
+the one enabled in PARTITION_CONFIG and boot0 otherwise, since the
+BootROM reads boot0 even when no boot partition is enabled.
+
+Otherwise SPL keeps loading u-boot.itb from GPT partition 4 of the user
+area, as before, so eMMC and SD cards flashed as described in
+doc/board/spacemit/k1-mmc.rst boot as they did.
+
+Choosing the location per boot needs the raw sector mode. SPL is built
+without the GPT reader in that mode, so the board code reads the GPT
+header and the entry of partition 4 itself. The sector in the defconfig,
+0x1000 (2 MiB, where the vendor SD layout starts partition 4), is only
+used when there is no GPT.
+
+Document the lookup order and how to write the boot partition in
+doc/board/spacemit/k1-mmc.rst.
+
+Tested on a BPI-F3: eMMC boot with u-boot.itb in boot0 (no boot
+partition enabled), eMMC boot with u-boot.itb in partition 4 of the user
+area and none in boot0, and SD card boot from partition 4.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ board/spacemit/k1/spl.c       | 98 +++++++++++++++++++++++++++++++++++
+ configs/spacemit_k1_defconfig |  3 +-
+ doc/board/spacemit/k1-mmc.rst | 66 +++++++++++++++++++++++
+ 3 files changed, 165 insertions(+), 2 deletions(-)
+
+diff --git a/board/spacemit/k1/spl.c b/board/spacemit/k1/spl.c
+index 35a712b5a..845a4436e 100644
+--- a/board/spacemit/k1/spl.c
++++ b/board/spacemit/k1/spl.c
+@@ -17,7 +17,11 @@
+ #include <linux/bitfield.h>
+ #include <linux/ctype.h>
+ #include <linux/delay.h>
++#include <linux/libfdt.h>
+ #include <log.h>
++#include <memalign.h>
++#include <mmc.h>
++#include <part_efi.h>
+ #include <power/regulator.h>
+ #include <spacemit/k1_ddr.h>
+ #include <spi_flash.h>
+@@ -478,6 +482,100 @@ void board_init_f(ulong dummy)
+ 	nor_early_init();
+ }
+ 
++/*
++ * u-boot.itb is looked for in this order:
++ *
++ *  - eMMC, if the boot partition (boot1 when it is the enabled one, boot0
++ *    otherwise) holds a FIT at K1_EMMC_BOOT_UBOOT_SECTOR, right after the
++ *    FSBL slot that bootinfo_emmc describes. The whole firmware then
++ *    lives in the boot partition and the user area is left to the OS (GPT
++ *    with an EFI system partition).
++ *  - Otherwise (SD card, or eMMC with the layout of
++ *    doc/board/spacemit/k1-mmc.rst), GPT partition K1_UBOOT_GPT_PART of the
++ *    user area, as with SYS_MMCSD_RAW_MODE_U_BOOT_PARTITION before.
++ *  - Without a GPT, CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR of the user area.
++ */
++#define K1_EMMC_BOOT_UBOOT_SECTOR	0x200	/* 256 KiB */
++#define K1_UBOOT_GPT_PART		4
++
++static bool k1_boot_part_has_fit(struct mmc *mmc, int part)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(u8, buf, MMC_MAX_BLOCK_LEN);
++	struct blk_desc *bd = mmc_get_blk_desc(mmc);
++
++	if (blk_dselect_hwpart(bd, part))
++		return false;
++	if (blk_dread(bd, K1_EMMC_BOOT_UBOOT_SECTOR, 1, buf) != 1)
++		return false;
++
++	return fdt_magic(buf) == FDT_MAGIC;
++}
++
++int spl_mmc_emmc_boot_partition(struct mmc *mmc)
++{
++	int part;
++
++	if (!IS_MMC(mmc))
++		return EMMC_HWPART_DEFAULT;
++
++	/*
++	 * The BootROM reads boot0 whatever PARTITION_CONFIG says, so look at
++	 * boot1 only when that is the enabled boot partition.
++	 */
++	part = EXT_CSD_EXTRACT_BOOT_PART(mmc->part_config) == 2 ? 2 : 1;
++	if (k1_boot_part_has_fit(mmc, part))
++		return part;
++
++	return EMMC_HWPART_DEFAULT;
++}
++
++/*
++ * In raw sector mode SPL is built without the GPT reader (part_get_info()
++ * fails), so find the start of a GPT partition here. Returns 0 if there is
++ * no GPT or no such partition.
++ */
++static ulong k1_gpt_part_start(struct blk_desc *bd, int part)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(u8, buf, MMC_MAX_BLOCK_LEN);
++	gpt_header *hdr = (gpt_header *)buf;
++	gpt_entry *pte;
++	u32 esz, off;
++	u64 lba;
++
++	if (bd->blksz != MMC_MAX_BLOCK_LEN ||
++	    blk_dread(bd, GPT_PRIMARY_PARTITION_TABLE_LBA, 1, buf) != 1 ||
++	    le64_to_cpu(hdr->signature) != GPT_HEADER_SIGNATURE_UBOOT ||
++	    part > le32_to_cpu(hdr->num_partition_entries))
++		return 0;
++
++	esz = le32_to_cpu(hdr->sizeof_partition_entry);
++	if (esz < sizeof(gpt_entry) || MMC_MAX_BLOCK_LEN % esz)
++		return 0;
++
++	off = (part - 1) * esz;
++	lba = le64_to_cpu(hdr->partition_entry_lba) + off / MMC_MAX_BLOCK_LEN;
++	if (blk_dread(bd, lba, 1, buf) != 1)
++		return 0;
++
++	pte = (gpt_entry *)(buf + off % MMC_MAX_BLOCK_LEN);
++
++	return le64_to_cpu(pte->starting_lba);
++}
++
++unsigned long board_spl_mmc_get_uboot_raw_sector(struct mmc *mmc,
++						 unsigned long raw_sect)
++{
++	struct blk_desc *bd = mmc_get_blk_desc(mmc);
++	ulong start;
++
++	if (bd->hwpart != EMMC_HWPART_DEFAULT)
++		return K1_EMMC_BOOT_UBOOT_SECTOR;
++
++	start = k1_gpt_part_start(bd, K1_UBOOT_GPT_PART);
++
++	return start ? start : raw_sect;
++}
++
+ u32 spl_boot_device(void)
+ {
+ 	u32 mode;
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index 1f028bb96..59ea6e788 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -44,8 +44,7 @@ CONFIG_SPL_MAX_SIZE=0x33000
+ CONFIG_SPL_BOARD_INIT=y
+ CONFIG_SPL_SYS_MALLOC_SIMPLE=y
+ CONFIG_SPL_SYS_MMCSD_RAW_MODE=y
+-CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_PARTITION=y
+-CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_PARTITION=0x4
++CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x1000
+ CONFIG_SPL_I2C=y
+ CONFIG_SPL_DM_SPI_FLASH=y
+ CONFIG_SPL_DM_RESET=y
+diff --git a/doc/board/spacemit/k1-mmc.rst b/doc/board/spacemit/k1-mmc.rst
+index 4f35e836f..3c1e23b9c 100644
+--- a/doc/board/spacemit/k1-mmc.rst
++++ b/doc/board/spacemit/k1-mmc.rst
+@@ -9,6 +9,8 @@ SpacemiT K1 based boards:
+ 1. **eMMC Flash**: Flashing U-Boot and SPL images to eMMC via USB fastboot.
+ 2. **SD Card Boot**: Creating a bootable Bianbu SD card and optionally
+    replacing U-Boot on the card.
++3. **Firmware in the eMMC Boot Partition**: Keeping bootinfo, SPL and U-Boot
++   in the eMMC boot partition, so the user area is left to the OS.
+ 
+ Tested boards: Banana Pi BPI-F3, MusePi Pro.
+ 
+@@ -266,3 +268,67 @@ console (115200 8N1), and power on the board.
+ 
+ - If the board boots successfully, the new device tree or U-Boot image
+   is compatible with your hardware.
++
++
++Chapter 3: Firmware in the eMMC Boot Partition
++==============================================
++
++Instead of using partitions of the eMMC user area (Chapter 1), the whole
++firmware (bootinfo, FSBL and U-Boot) can live in the eMMC boot hardware
++partition. The user area is then left to the operating system, for
++example with a GPT and an EFI system partition, as on a PC.
++
++Where SPL looks for u-boot.itb
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++
++When SPL boots from eMMC or from an SD card, it loads ``u-boot.itb`` from
++the first of these places that applies:
++
++1. eMMC only: sector 0x200 (offset 256 KiB) of the boot partition, if it
++   holds a FIT image. The boot partition is boot1 if ``PARTITION_CONFIG``
++   enables boot1, and boot0 otherwise, since the BootROM reads boot0 even
++   when no boot partition is enabled.
++2. GPT partition 4 of the user area (``uboot`` in the layouts of Chapters 1
++   and 2).
++3. Sector 0x1000 (offset 2 MiB) of the user area, if there is no GPT.
++
++So an eMMC flashed as in Chapter 1 keeps booting as before, and putting a
++FIT in the boot partition is enough to switch to the layout below.
++
++Boot partition layout
++~~~~~~~~~~~~~~~~~~~~~
++
+++-----------+-------------+------------------------------------+
++| Offset    | Size limit  | Content                            |
+++===========+=============+====================================+
++| 0x0       | 80 B        | ``bootinfo_emmc.bin``              |
+++-----------+-------------+------------------------------------+
++| 0x200     | 0x36000     | ``FSBL.bin``                       |
+++-----------+-------------+------------------------------------+
++| 0x40000   | up to the   | ``u-boot.itb``                     |
++|           | end (4 MiB  |                                    |
++|           | partition:  |                                    |
++|           | 3.75 MiB)   |                                    |
+++-----------+-------------+------------------------------------+
++
++``bootinfo_emmc.bin`` comes from the release package; it points the
++BootROM at offset 0x200 for the FSBL.
++
++Writing the boot partition
++~~~~~~~~~~~~~~~~~~~~~~~~~~
++
++From Linux running on the board (booted from an SD card, for example),
++where the eMMC is ``/dev/mmcblk0``; check with ``lsblk``, which lists
++``mmcblk0boot0`` and ``mmcblk0boot1`` for it:
++
++.. code-block:: console
++
++    $ echo 0 | sudo tee /sys/block/mmcblk0boot0/force_ro
++    $ sudo dd if=bootinfo_emmc.bin of=/dev/mmcblk0boot0 conv=fsync
++    $ sudo dd if=FSBL.bin of=/dev/mmcblk0boot0 bs=512 seek=1 conv=fsync
++    $ sudo dd if=u-boot.itb of=/dev/mmcblk0boot0 bs=512 seek=512 conv=fsync
++    $ echo 1 | sudo tee /sys/block/mmcblk0boot0/force_ro
++
++Remove the SD card and power on the board: the BootROM loads the FSBL from
++boot0 and SPL loads ``u-boot.itb`` from it. To go back to the user area
++layout, erase the FIT at offset 0x40000 of boot0.
+-- 
+2.56.1
+

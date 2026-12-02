@@ -10,10 +10,14 @@ firmware in [NoBlobs/SpacemiT_K1_DDR](https://github.com/NoBlobs/SpacemiT_K1_DDR
 This repository does not carry a U-Boot fork. It holds:
 
 ```
-u-boot/           mainline U-Boot (submodule, pinned to the series' base)
-patches-k1-ddr/   the series, in git format-patch form
-apply.sh          applies the series with git am into build/u-boot
-build/u-boot      (generated, ignored) worktree with the series applied
+u-boot/            mainline U-Boot (submodule, pinned to the series' base)
+patches-k1-ddr/    the series, in git format-patch form
+patches-community/ patches by other authors, taken from the list until merged
+patches-local/     board patches for this repository's firmware
+apply.sh           applies all three with git am into build/u-boot
+build/u-boot       (generated, ignored) worktree with the series applied
+tools/bootchain.sh assembles the boot chain (bootinfo, FSBL, u-boot.itb, images)
+tools/sign/        SpacemiT's FSBL/bootinfo tool (vendor code, see its README)
 ```
 
 Keeping only the patches means the series is always shown against a known
@@ -37,6 +41,73 @@ The cover letter lists what changed in v2.
 Base: **v2027.01-rc3** (`ee1b3477e3af`). The series applies cleanly there
 and on upstream `main` as of 2026-12-01.
 
+## Community patches
+
+`patches-community/` holds patches by other authors, taken from the U-Boot
+list, that this repository's firmware needs but that the pinned base does
+not have yet. Each one is dropped once the base includes it.
+
+| Patch | Subject | Source |
+|-------|---------|--------|
+| 0001 | usb: onboard-hub: Add support for VIA Labs VL817 | [v2 1/2](https://lore.kernel.org/u-boot/20261113031613.435429-1-alan.tseng.cs@gmail.com/), Hung-Chun Tseng |
+
+The BPI-F3 puts a VL817 hub in front of all its USB ports, with its supply
+and reset on GPIOs; without this patch U-Boot leaves the hub off and finds
+no USB device. Patch 2/2 of that series (`CONFIG_USB_ONBOARD_HUB=y`) is
+already in v2027.01-rc3, so only 1/2 is carried here.
+
+## Local patches
+
+`patches-local/` holds changes this repository's firmware needs but that are
+not part of the DDR series (and not sent with it):
+
+| Patch | Subject |
+|-------|---------|
+| 0001 | board: spacemit: k1: load u-boot.itb from the eMMC boot partition |
+| 0002 | configs: spacemit_k1: boot automatically with standard boot (UEFI) |
+| 0003 | mmc: spacemit: use CMD23 for multi-block transfers |
+| 0004 | power: domain: add SpacemiT K1 power domain driver |
+| 0005 | video: spacemit: add K1 DPU and HDMI driver |
+| 0006 | riscv: spacemit: k1: enable HDMI output |
+| 0007 | configs: spacemit_k1: use the devicetree chosen by SPL |
+| 0008 | configs: spacemit_k1: default to the BPI-F3 devicetree |
+| `pending/0009` | riscv: spacemit: k1: enable USB keyboard input (not applied) |
+
+Patch 0003 makes eMMC multi-block reads announce their length with CMD23
+instead of ending with CMD12. In HS400 the response to CMD12 sometimes
+arrived with a CRC error, and GRUB then failed to read the kernel or initrd
+("mmc fail to send stop cmd"). This also happens on plain mainline with the
+vendor DDR firmware, only less often; the HDMI output makes it frequent.
+The patch does not depend on the others and can go upstream on its own.
+
+Patches 0004-0006 port the HDMI display path from SpacemiT's vendor U-Boot
+(`uboot-2022.10`, branch `k1-bl-v2.2.y`; GPL-2.0, vendor copyright kept): the
+K1 power domains, the DPU scanning a 32 bpp framebuffer out at a fixed
+1920x1080@60, and the HDMI transmitter PHY/PLL. U-Boot then shows its console
+on HDMI and hands the framebuffer to EFI applications through GOP, so GRUB
+draws on screen and Linux can keep it with `efifb`; the framebuffer is
+reserved in the device tree passed to the OS. These patches are derived from
+vendor code, unlike the clean-room DDR series.
+
+Patches 0007 and 0008 make U-Boot run with the right devicetree. SPL
+chooses it from the product name in the TLV EEPROM, but U-Boot proper
+ignored that choice and always used the default, the MusePi Pro's (0007).
+And the EEPROM of some BPI-F3 boards has no product name at all, only the
+MAC address, so SPL fell back to the MusePi Pro too (0008 makes the BPI-F3
+the default). With the MusePi Pro devicetree on a BPI-F3 the onboard USB hub
+stays off, so U-Boot finds no USB storage. 0007 can go upstream; 0008 is
+specific to this firmware.
+
+`patches-local/pending/` holds patches that are not ready and that
+`apply.sh` does not apply. `pending/0009` enables USB keyboards in U-Boot and
+GRUB, but with the xHCI controller every poll of an idle keyboard waits
+5 s, which makes the autoboot delay and GRUB very slow. It needs
+nonblocking interrupt polling in the xHCI driver first. To try it:
+`git -C build/u-boot am "$PWD"/patches-local/pending/0009-*.patch`.
+
+`apply.sh` applies the series, then the community patches, then the local
+patches; `./apply.sh --series-only` leaves the last two groups out.
+
 ## Applying
 
 ```sh
@@ -47,8 +118,8 @@ cd u-boot
 
 `apply.sh` fetches the pinned submodule commit (shallow), creates a git
 worktree of it in `build/u-boot` and runs `git am --3way` for each patch
-there, so `build/u-boot` holds the series as three commits on top of the
-base. The worktree is recreated on every run. Options:
+there, so `build/u-boot` holds the series, the community patches and the
+local patches as commits on top of the base. The worktree is recreated on every run. Options:
 
 - `./apply.sh --reset` discards local changes in `build/u-boot` (and an
   interrupted `git am`) before applying;
@@ -60,29 +131,129 @@ status` (or GitHub Desktop) ever shows `u-boot` as changed, do not commit
 it: a pin to a local commit cannot be fetched by clones or CI. Restore it
 with `git submodule update u-boot`.
 
-## Prebuilt SPL
+## Boot chain
 
-The `build` workflow publishes `u-boot-spl-ddr.bin` (with `SHA256SUMS`) in
+The K1 boots in four steps:
+
+1. the BootROM reads **bootinfo** (80 bytes at offset 0 of the boot medium),
+   which tells it where the first stage is;
+2. it loads and verifies **`FSBL.bin`**, the signed SPL. SPL brings up the
+   DDR with the native driver;
+3. SPL loads **`u-boot.itb`** (eMMC boot partition at 256 KiB if a FIT is
+   there, otherwise GPT partition 4 of the eMMC or SD card; SPI NOR offset
+   0xa0000), a FIT with upstream OpenSBI, U-Boot
+   and the DTBs for the BPI-F3 and MusePi Pro, and starts OpenSBI, which
+   starts U-Boot, which lights up HDMI (console on screen, framebuffer
+   offered to EFI as GOP);
+4. U-Boot boots the OS with UEFI (`bootflow scan`): the EFI boot manager
+   (`Boot####` variables) first, then `EFI/BOOT/BOOTRISCV64.EFI` (or
+   `extlinux.conf`) on eMMC, SD, NVMe and USB storage. EFI variables are kept
+   in `ubootefi.var` on the ESP.
+
+## Firmware in eMMC boot0, ESP in the user area
+
+The intended setup treats U-Boot like a PC's UEFI firmware: everything up to
+U-Boot lives in the eMMC **boot0** hardware partition, and the eMMC user area
+is an ordinary disk with a GPT, an EFI system partition and the OS.
+
+```
+eMMC boot0                         eMMC user area
+0x00000  bootinfo_emmc (80 B)      GPT
+0x00200  FSBL.bin                  p1  ESP (FAT32, EF00)  EFI/BOOT/BOOTRISCV64.EFI
+0x40000  u-boot.itb                p2  root ...
+```
+
+Install the firmware from Linux running on the board (from an SD card, for
+example); `mmc` is in `mmc-utils`:
+
+```sh
+echo 0 | sudo tee /sys/block/mmcblk0boot0/force_ro
+sudo dd if=emmc-boot0.img of=/dev/mmcblk0boot0 conv=fsync
+echo 1 | sudo tee /sys/block/mmcblk0boot0/force_ro
+sudo mmc bootpart enable 1 1 /dev/mmcblk0     # boot from boot0, ack on
+```
+
+Check that boot0 is large enough first: `emmc-boot0.img` (about 1.3 MiB) must
+fit in `/sys/block/mmcblk0boot0/size` x 512 (usually 4 MiB).
+`/dev/mmcblk0` is assumed to be the eMMC; confirm with `lsblk`.
+
+The user area is then partitioned like any UEFI machine, e.g. by a
+distribution installer, or by hand:
+
+```sh
+sudo sgdisk -o -n 1:0:+512M -t 1:ef00 -c 1:ESP -n 2:0:0 -t 2:8300 /dev/mmcblk0
+sudo mkfs.vfat -F 32 -n ESP /dev/mmcblk0p1
+```
+
+Any OS whose EFI loader is in `EFI/BOOT/BOOTRISCV64.EFI` on that ESP (or
+registered with `efibootmgr`) then boots without touching the firmware.
+The BootROM's boot-source selection (strap/switch) must be set to eMMC.
+
+## Prebuilt images
+
+The `build` workflow builds everything, OpenSBI included, and publishes it in
 [Releases](https://github.com/NoBlobs/u-boot/releases):
 
-- **nightly**: pre-release rebuilt on every push to `main`;
-- **v\***: a fixed release for each `v*` tag (`git tag v2 && git push origin v2`).
+| File | Contents | Where it goes |
+|------|----------|---------------|
+| `emmc-boot0.img` | bootinfo + FSBL + u-boot.itb | eMMC boot0 (see above) |
+| `sdcard.img` | bootinfo + GPT + FSBL + u-boot.itb | start of an SD card |
+| `spinor.img` | bootinfo + FSBL + u-boot.itb | SPI NOR, offset 0 |
+| `k1-bootchain-components.zip` | the parts below, with their `SHA256SUMS` | to flash or replace one part |
+| `SHA256SUMS` | checksums of the files above | - |
 
-The image is the unsigned first stage from `spacemit_k1_defconfig`; it must be
-signed before the BootROM accepts it.
+`k1-bootchain-components.zip` contains:
+
+| File | Contents | Where it goes |
+|------|----------|---------------|
+| `FSBL.bin` | signed SPL | FSBL slot, or `fastboot stage` |
+| `u-boot.itb` | U-Boot + OpenSBI + DTBs | boot0 0x40000 / SD partition 4 (sector 0x1000) / NOR 0xa0000 |
+| `bootinfo_{sd,emmc,spinor}.bin` | BootROM boot info | offset 0 (eMMC: boot0) |
+| `fw_dynamic.bin` | upstream OpenSBI (already in u-boot.itb) | - |
+| `u-boot-spl.bin` | SPL, unsigned | - |
+
+Two kinds of release:
+
+- **nightly**: pre-release rebuilt on every push to `main`;
+- **v\***: a fixed release for each `v*` tag. Tags follow the U-Boot base
+  plus a revision, `v<u-boot version>-<n>`, e.g. `v2027.01-rc3-1` for the
+  first release on v2027.01-rc3
+  (`git tag -a v2027.01-rc3-1 && git push origin v2027.01-rc3-1`).
+
+`FSBL.bin` is signed with SpacemiT's public default keys, so it only boots on
+boards without secure boot fused (such as the BPI-F3).
+
+To make an SD card with the firmware (this replaces the card's partition
+table); U-Boot then boots any UEFI OS it finds on the other disks:
+
+```sh
+sudo dd if=sdcard.img of=/dev/sdX bs=1M conv=fsync
+```
+
+`sdcard.img` uses the partition layout of `doc/board/spacemit/k1-mmc.rst`
+(1 fsbl, 2 env, 3 opensbi (unused: OpenSBI is inside u-boot.itb), 4 uboot),
+so a distribution's bootfs and rootfs can follow as partitions 5 and 6.
 
 ## Building
 
 ```sh
+git clone --depth 1 -b v1.9 https://github.com/riscv-software-src/opensbi.git build/opensbi
+make -C build/opensbi PLATFORM=generic CROSS_COMPILE=riscv64-linux-gnu-
+
 cd build/u-boot
 make spacemit_k1_defconfig
-make CROSS_COMPILE=riscv64-linux-gnu- BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
+make CROSS_COMPILE=riscv64-linux-gnu- -j"$(nproc)" \
+     OPENSBI=../opensbi/build/platform/generic/firmware/fw_dynamic.bin
+cd ../..
+tools/bootchain.sh build/u-boot out     # needs python3, openssl, sgdisk
 ```
 
-The result is `u-boot-spl-ddr.bin` (SPL with the DDR driver built in,
-`CONFIG_SPL_SPACEMIT_K1_DDR=y`); no `DDR_FW_FILE` is needed.
-`BINMAN_ALLOW_MISSING=1` only lets binman finish the full image without an
-OpenSBI binary; pass `OPENSBI=` to build a bootable `u-boot.itb`.
+`spl/u-boot-spl.bin` is the SPL with the DDR driver built in
+(`CONFIG_SPL_SPACEMIT_K1_DDR=y`); no `DDR_FW_FILE` is needed. Binman also
+writes it as `u-boot-spl-ddr.bin` with its symbols filled in; this SPL does
+not use them (U-Boot is loaded as a FIT and `ddr_fw` only matters for the
+legacy blob), so the boot chain signs `spl/u-boot-spl.bin`. To build only the
+SPL, drop `OPENSBI=` and add `BINMAN_ALLOW_MISSING=1`.
 
 Host notes:
 
@@ -125,6 +296,17 @@ so drift is reported before a rebase is due.
   `board/spacemit/k1/MAINTAINERS`, which checkpatch does not read, and the
   top-level `RISC-V SPACEMIT` entry already matches them through
   `N: spacemit`.
+- Validated on a 16 GiB BPI-F3 (2026-12-01) from `emmc-boot0.img` in eMMC
+  boot0: native DDR init (16384 MB, 2400 MT/s), U-Boot from boot0, HDMI
+  console at 1920x1080, UEFI autoboot into GRUB drawn on the HDMI
+  framebuffer. The BootROM reads boot0 with the eMMC's `PARTITION_CONFIG` at
+  0, so no `mmc bootpart enable` was needed on that board.
+- The BootROM always prefers an SD card with a valid bootinfo; to boot from
+  eMMC, start without the card.
+- `sdcard.img` and `spinor.img` are built and layout-checked, not yet booted.
+- Known gaps: `reset` is not implemented for the K1 in mainline U-Boot;
+  switching the eMMC to a boot partition from U-Boot proper (`mmc dev 0 1`)
+  fails in HS400ES mode, so write boot0 from Linux.
 
 ## License
 

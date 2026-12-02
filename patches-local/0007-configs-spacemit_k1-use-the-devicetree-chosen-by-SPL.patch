@@ -1,0 +1,40 @@
+From aef0eec15fba320c94667f2dd5c49e5e07e4e5fc Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 2 Dec 2026 03:32:34 -0300
+Subject: [PATCH 7/9] configs: spacemit_k1: use the devicetree chosen by SPL
+
+SPL picks the devicetree for the board from u-boot.itb, through
+board_fit_config_name_match() and the product name in the TLV EEPROM,
+and passes it to OpenSBI, which hands it on to U-Boot. U-Boot proper
+does not use it: with MULTI_DTB_FIT it selects a devicetree from its own
+FIT, and since board_fit_config_name_match() only exists in SPL, it
+always takes the default one, the MusePi Pro's.
+
+On a BPI-F3 the MusePi Pro devicetree describes another supply and
+other GPIOs for the onboard USB hub, so the hub stays off and U-Boot
+finds no USB device behind it.
+
+Enable OF_BOARD so that U-Boot proper uses the devicetree passed by the
+previous stage (board_fdt_blob_setup() in arch/riscv/lib/board.c), as
+the StarFive VisionFive 2 does.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ configs/spacemit_k1_defconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
+index cd3c44284..0fdfe6885 100644
+--- a/configs/spacemit_k1_defconfig
++++ b/configs/spacemit_k1_defconfig
+@@ -61,6 +61,7 @@ CONFIG_CMD_PCI=y
+ CONFIG_CMD_SPI=y
+ CONFIG_CMD_USB=y
+ CONFIG_OF_UPSTREAM=y
++CONFIG_OF_BOARD=y
+ CONFIG_OF_LIST="spacemit/k1-bananapi-f3 spacemit/k1-musepi-pro"
+ CONFIG_MULTI_DTB_FIT=y
+ CONFIG_ENV_OVERWRITE=y
+-- 
+2.56.1
+

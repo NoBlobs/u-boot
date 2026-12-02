@@ -1,0 +1,597 @@
+From dda6247a10d11e7df9c740506cfff45e851891b4 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 13:56:22 -0300
+Subject: [PATCH 5/9] video: spacemit: add K1 DPU and HDMI driver
+
+Port the HDMI display path from SpacemiT's vendor U-Boot (uboot-2022.10,
+branch k1-bl-v2.2.y, drivers/video/spacemit/): the DPU scans a 32 bpp
+framebuffer out to the on-chip HDMI transmitter, whose PHY and PLL are
+programmed for the fixed 1920x1080@60 mode of the vendor driver.
+
+The MIPI DSI, eDP and DPI paths and the panel drivers are left out, and
+so is the unused EDID read, which relied on dw_hdmi.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/video/Kconfig                   |   2 +
+ drivers/video/Makefile                  |   1 +
+ drivers/video/spacemit/Kconfig          |  10 +
+ drivers/video/spacemit/Makefile         |   3 +
+ drivers/video/spacemit/spacemit_dpu.c   | 204 ++++++++++++++++++
+ drivers/video/spacemit/spacemit_hdmi.c  | 276 ++++++++++++++++++++++++
+ drivers/video/spacemit/spacemit_video.h |  18 ++
+ 7 files changed, 514 insertions(+)
+ create mode 100644 drivers/video/spacemit/Kconfig
+ create mode 100644 drivers/video/spacemit/Makefile
+ create mode 100644 drivers/video/spacemit/spacemit_dpu.c
+ create mode 100644 drivers/video/spacemit/spacemit_hdmi.c
+ create mode 100644 drivers/video/spacemit/spacemit_video.h
+
+diff --git a/drivers/video/Kconfig b/drivers/video/Kconfig
+index de0197b21..2f7c044e2 100644
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -938,6 +938,8 @@ config VIDEO_SANDBOX_SDL
+ 	  console device and can display stdout output. Within U-Boot is is
+ 	  a normal bitmap display and can display images as well as text.
+ 
++source "drivers/video/spacemit/Kconfig"
++
+ source "drivers/video/stm32/Kconfig"
+ 
+ source "drivers/video/tidss/Kconfig"
+diff --git a/drivers/video/Makefile b/drivers/video/Makefile
+index 7a7b54e6b..e0d7056c7 100644
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -95,5 +95,6 @@ obj-$(CONFIG_VIDEO_ZYNQMP_DPSUB) += zynqmp/
+ 
+ obj-y += bridge/
+ obj-y += mediatek/
++obj-y += spacemit/
+ obj-y += sunxi/
+ obj-y += tegra/
+diff --git a/drivers/video/spacemit/Kconfig b/drivers/video/spacemit/Kconfig
+new file mode 100644
+index 000000000..605389be8
+--- /dev/null
++++ b/drivers/video/spacemit/Kconfig
+@@ -0,0 +1,10 @@
++# SPDX-License-Identifier: GPL-2.0
++
++config VIDEO_SPACEMIT
++	bool "SpacemiT K1 display (DPU + HDMI)"
++	depends on VIDEO && ARCH_RV64I
++	select DISPLAY
++	help
++	  Display support for the SpacemiT K1 SoC: the display processing
++	  unit scans a framebuffer out to the on-chip HDMI transmitter at
++	  1920x1080@60. Ported from SpacemiT's vendor U-Boot.
+diff --git a/drivers/video/spacemit/Makefile b/drivers/video/spacemit/Makefile
+new file mode 100644
+index 000000000..ad34827d4
+--- /dev/null
++++ b/drivers/video/spacemit/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0
++
++obj-$(CONFIG_VIDEO_SPACEMIT) += spacemit_dpu.o spacemit_hdmi.o
+diff --git a/drivers/video/spacemit/spacemit_dpu.c b/drivers/video/spacemit/spacemit_dpu.c
+new file mode 100644
+index 000000000..f33d5eab6
+--- /dev/null
++++ b/drivers/video/spacemit/spacemit_dpu.c
+@@ -0,0 +1,204 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SpacemiT K1 display processing unit (DPU), HDMI output
++ *
++ * Ported from SpacemiT's vendor U-Boot (uboot-2022.10, branch k1-bl-v2.2.y,
++ * drivers/video/spacemit/spacemit_dpu.c). Only the HDMI path is kept: the
++ * DPU scans a 32 bpp framebuffer out to the HDMI transmitter at the fixed
++ * 1920x1080@60 mode of the vendor driver.
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#include <cpu_func.h>
++#include <display.h>
++#include <dm.h>
++#include <log.h>
++#include <video.h>
++#include <asm/io.h>
++#include <dm/device-internal.h>
++#include <dm/uclass-internal.h>
++#include <dm/ofnode.h>
++
++#include "spacemit_video.h"
++
++#define OUTFMT_RGB888		2
++
++struct spacemit_mode {
++	u32 xres, yres;
++	u32 left_margin, right_margin, hsync_len;
++	u32 upper_margin, lower_margin, vsync_len;
++	bool hsync_invert;
++	u32 pix_fmt_out;
++};
++
++static const struct spacemit_mode hdmi_1080p = {
++	.xres = SPACEMIT_HDMI_XRES,
++	.yres = SPACEMIT_HDMI_YRES,
++	.left_margin = 148,
++	.right_margin = 88,
++	.hsync_len = 44,
++	.upper_margin = 36,
++	.lower_margin = 4,
++	.vsync_len = 5,
++	.hsync_invert = false,
++	.pix_fmt_out = OUTFMT_RGB888,
++};
++
++struct spacemit_dpu_priv {
++	void __iomem *regs;
++};
++
++static void hdmi_dpu_init(void __iomem *regs, const struct spacemit_mode *m,
++			  ulong fbbase)
++{
++	u32 vsync = m->vsync_len & 0x3ff;
++	u32 hsync = m->hsync_len & 0x3ff;
++	u32 vbp = m->upper_margin & 0xfff;
++	u32 vfp = m->lower_margin & 0xfff;
++	u32 hbp = m->left_margin & 0xfff;
++	u32 hfp = m->right_margin & 0xfff;
++	u32 vsp = m->hsync_invert ? 0 : 1;
++	u32 hsp = m->hsync_invert ? 0 : 1;
++
++	writel(0x2223, regs + 0xa1c);
++	writel((m->yres << 16) | m->xres, regs + 0x18000);
++	writel(0x20, regs + 0x18018);
++	writel(0x100, regs + 0x1807c);
++	writel((hbp << 16) | hfp, regs + 0x18080);
++	writel((vbp << 16) | vfp, regs + 0x18084);
++	writel((vsp << 28) | (vsync << 16) | (hsp << 12) | hsync,
++	       regs + 0x18088);
++	writel((m->yres << 16) | m->xres, regs + 0x1808c);
++	writel(m->pix_fmt_out, regs + 0x18090);
++
++	/* layer 0: the framebuffer */
++	writel(0x202040, regs + 0xd80);
++	writel(lower_32_bits(fbbase), regs + 0xda0);
++	writel(upper_32_bits(fbbase), regs + 0xda4);
++	writel(m->xres * 4, regs + 0xdb8);
++	writel((m->yres << 16) | m->xres, regs + 0xdbc);
++	writel(0x0, regs + 0xdc0);
++	writel(((m->yres - 1) << 16) | (m->xres - 1), regs + 0xdc4);
++	writel(0x4, regs + 0xdf0);
++
++	writel((m->xres << 8) | 0x01, regs + 0x4c00);
++	writel(m->yres, regs + 0x4c04);
++	writel(0xff0000, regs + 0x4c10);
++	writel(0xff, regs + 0x4c14);
++	writel(0x7, regs + 0x4c38);
++	writel(0x0, regs + 0x4c48);
++	writel((m->xres - 1) << 16, regs + 0x4c4c);
++	writel(m->yres - 1, regs + 0x4c50);
++	writel(0xff0000, regs + 0x4c54);
++
++	writel(0x40008, regs + 0x560);
++	writel(0x821, regs + 0x588);
++	writel(0x1, regs + 0x56c);
++	writel(0x1, regs + 0x58c);
++}
++
++/* Find the UCLASS_DISPLAY device at the other end of an output endpoint. */
++static int spacemit_dpu_get_display(ofnode ep, struct udevice **disp)
++{
++	ofnode remote;
++	u32 phandle;
++	int ret;
++
++	ret = ofnode_read_u32(ep, "remote-endpoint", &phandle);
++	if (ret)
++		return ret;
++
++	remote = ofnode_get_by_phandle(phandle);
++	while (ofnode_valid(remote)) {
++		remote = ofnode_get_parent(remote);
++		if (!ofnode_valid(remote))
++			break;
++		if (!uclass_find_device_by_ofnode(UCLASS_DISPLAY, remote, disp))
++			return 0;
++	}
++
++	return -ENODEV;
++}
++
++static int spacemit_dpu_probe(struct udevice *dev)
++{
++	struct video_uc_plat *plat = dev_get_uclass_plat(dev);
++	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
++	struct spacemit_dpu_priv *priv = dev_get_priv(dev);
++	const struct spacemit_mode *m = &hdmi_1080p;
++	struct display_timing timing = { };
++	struct display_plat *disp_plat;
++	struct udevice *disp = NULL;
++	ofnode port, ep;
++	int ret;
++
++	priv->regs = dev_remap_addr(dev);
++	if (!priv->regs)
++		return -EINVAL;
++
++	port = dev_read_subnode(dev, "port");
++	if (!ofnode_valid(port))
++		return -EINVAL;
++
++	ofnode_for_each_subnode(ep, port) {
++		if (!spacemit_dpu_get_display(ep, &disp))
++			break;
++	}
++	if (!disp)
++		return -ENODEV;
++
++	disp_plat = dev_get_uclass_plat(disp);
++	disp_plat->source_id = 0;
++	disp_plat->src_dev = dev;
++
++	/* fails when no HDMI display is connected */
++	ret = device_probe(disp);
++	if (ret)
++		return ret;
++
++	ret = display_enable(disp, VIDEO_BPP32, &timing);
++	if (ret)
++		return ret;
++
++	uc_priv->xsize = m->xres;
++	uc_priv->ysize = m->yres;
++	uc_priv->bpix = VIDEO_BPP32;
++
++	memset((void *)plat->base, 0, m->xres * m->yres * 4);
++	flush_dcache_range(plat->base, plat->base + m->xres * m->yres * 4);
++
++	hdmi_dpu_init(priv->regs, m, plat->base);
++	video_set_flush_dcache(dev, true);
++
++	log_info("HDMI: %ux%u, fb at 0x%lx\n", m->xres, m->yres, plat->base);
++
++	return 0;
++}
++
++static int spacemit_dpu_bind(struct udevice *dev)
++{
++	struct video_uc_plat *plat = dev_get_uclass_plat(dev);
++
++	plat->size = 4 * SPACEMIT_HDMI_XRES * SPACEMIT_HDMI_YRES;
++
++	return 0;
++}
++
++static const struct video_ops spacemit_dpu_ops = {
++};
++
++static const struct udevice_id spacemit_dpu_ids[] = {
++	{ .compatible = "spacemit,dpu" },
++	{ }
++};
++
++U_BOOT_DRIVER(spacemit_dpu) = {
++	.name = "spacemit_dpu",
++	.id = UCLASS_VIDEO,
++	.of_match = spacemit_dpu_ids,
++	.ops = &spacemit_dpu_ops,
++	.bind = spacemit_dpu_bind,
++	.probe = spacemit_dpu_probe,
++	.priv_auto = sizeof(struct spacemit_dpu_priv),
++};
+diff --git a/drivers/video/spacemit/spacemit_hdmi.c b/drivers/video/spacemit/spacemit_hdmi.c
+new file mode 100644
+index 000000000..7d8c1ef4d
+--- /dev/null
++++ b/drivers/video/spacemit/spacemit_hdmi.c
+@@ -0,0 +1,276 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SpacemiT K1 HDMI transmitter
++ *
++ * Ported from SpacemiT's vendor U-Boot (uboot-2022.10, branch k1-bl-v2.2.y,
++ * drivers/video/spacemit/spacemit_hdmi.c). Only the fixed 1920x1080@60 mode
++ * used by the vendor driver is supported.
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#include <clk.h>
++#include <display.h>
++#include <dm.h>
++#include <log.h>
++#include <reset.h>
++#include <time.h>
++#include <asm/io.h>
++#include <linux/delay.h>
++
++#include "spacemit_video.h"
++
++#define SPACEMIT_HDMI_PHY_STATUS	0xc
++#define SPACEMIT_HDMI_PHY_HPD		BIT(12)
++
++#define HDMI_MCLK_RATE			491520000
++
++enum bit_depth {
++	EIGHT_BPP = 0,
++	TEN_BPP = 1,
++	TWELVE_BPP = 2,
++};
++
++struct spacemit_hdmi_priv {
++	void __iomem *base;
++	struct clk mclk;
++	struct reset_ctl reset;
++};
++
++static int hdmi_get_plug_in_status(void __iomem *base)
++{
++	return !!(readl(base + SPACEMIT_HDMI_PHY_STATUS) &
++		  SPACEMIT_HDMI_PHY_HPD);
++}
++
++static int hdmi_phy_wait_for_hpd(void __iomem *base)
++{
++	ulong start = get_timer(0);
++
++	do {
++		if (hdmi_get_plug_in_status(base))
++			return 0;
++		udelay(100);
++	} while (get_timer(start) < 100);
++
++	return -ENODEV;
++}
++
++static int pll8_bit_5_6(int bit_clock, int n)
++{
++	bit_clock = bit_clock / n;
++
++	if (bit_clock < 425)
++		return 3;
++	if (bit_clock < 850)
++		return 2;
++	if (bit_clock < 1700)
++		return 1;
++
++	return 0;
++}
++
++static int pll6_bit_4_5(int bit_clock, int n)
++{
++	bit_clock = bit_clock / n;
++
++	if (bit_clock <= 337)
++		return 0;
++	if (bit_clock < 425)
++		return 1;
++	if (bit_clock < 675)
++		return 0;
++	if (bit_clock < 850)
++		return 1;
++	if (bit_clock < 1350)
++		return 0;
++	if (bit_clock < 1700)
++		return 1;
++
++	return 0;
++}
++
++static int pll5_bit_0_2(int bit_clock, int n)
++{
++	int value = bit_clock * (1 << pll8_bit_5_6(bit_clock, n)) / n;
++
++	if (value < 1830)
++		return 0;
++	if (value < 2030)
++		return 1;
++	if (value < 2275)
++		return 2;
++	if (value < 2520)
++		return 3;
++	if (value < 2765)
++		return 4;
++	if (value < 3015)
++		return 5;
++	if (value < 3260)
++		return 6;
++
++	return 7;
++}
++
++static const int pll9_bit0_1[3] = { 0x0, 0x1, 0x2 };
++
++static void pll_reg_cal(int bit_clock, int ref_clock, int n,
++			int *integer_part, u32 *hdmi_e8_reg)
++{
++	long long int_para = 1000000000;
++	long long pow2 = 1 << pll8_bit_5_6(bit_clock, n);
++	long long div = n * (pll6_bit_4_5(bit_clock, n) + 1) * ref_clock;
++	long long value = pow2 * bit_clock * int_para / div;
++	long long integer = pow2 * bit_clock / div * int_para;
++	long long fraction = value - integer;
++	long long bit = 0;
++	bool negative;
++	int frac_20bit = 0;
++	int pll2_reg, pll1_reg, pll0_reg;
++	int i;
++
++	negative = fraction > 500000000;
++	fraction = negative ? 1000000000 - fraction : fraction;
++	*integer_part = negative ? integer / int_para + 1 : integer / int_para;
++
++	for (i = 0; i < 20; i++) {
++		if (bit >= int_para) {
++			frac_20bit |= 1 << (19 - i);
++			fraction -= int_para;
++		}
++		fraction *= 2;
++		bit = fraction;
++	}
++
++	if (!negative) {
++		pll2_reg = ((frac_20bit & 0xf0000) >> 16) | (1 << 5);
++	} else {
++		frac_20bit = (~frac_20bit + 1) & 0xfffff;
++		pll2_reg = 0x10 | ((frac_20bit & 0xf0000) >> 16) | (1 << 5);
++	}
++
++	pll1_reg = (frac_20bit & 0xff00) >> 8;
++	pll0_reg = frac_20bit & 0xff;
++	*hdmi_e8_reg = (0x20 << 24) | (pll2_reg << 16) | (pll1_reg << 8) |
++		       pll0_reg;
++}
++
++static void hdmi_pll_config(void __iomem *base, int pixel_clock, int bit_depth)
++{
++	int n = 100, ref_clock = 24;
++	int bit_clock = bit_depth == EIGHT_BPP ? pixel_clock :
++						  pixel_clock * 125 / 100;
++	int pll9_reg, pll8_reg, pll7_reg, pll6_reg, pll5_reg, pll4_reg;
++	int integer_part = 0;
++	u32 hdmi_e8_reg = 0;
++
++	pll_reg_cal(bit_clock, ref_clock, n, &integer_part, &hdmi_e8_reg);
++
++	pll9_reg = 2 << 2 | pll9_bit0_1[bit_depth];
++	pll8_reg = (pll8_bit_5_6(bit_clock, n) << 5) | 1;
++	pll7_reg = 0x50;
++	pll6_reg = 0xd | (pll6_bit_4_5(bit_clock, n) << 4) | (2 << 6);
++	pll5_reg = 0x40 | pll5_bit_0_2(bit_clock, n);
++	pll4_reg = integer_part;
++
++	writel(hdmi_e8_reg, base + 0xe8);
++	writel((pll7_reg << 24) | (pll6_reg << 16) | (pll5_reg << 8) | pll4_reg,
++	       base + 0xec);
++	writel((pll9_reg << 8) | pll8_reg, base + 0xf0);
++}
++
++static void hdmi_write_bits(void __iomem *base, u16 offset, u32 value,
++			    u32 mask, u32 shift)
++{
++	clrsetbits_le32(base + offset, mask << shift, value << shift);
++}
++
++static void hdmi_init(void __iomem *base, int pixel_clock, int bit_depth)
++{
++	int color_depth = bit_depth == EIGHT_BPP ? 4 : 5;
++
++	/* HDMI PHY */
++	writel(0x20200000, base + 0xe8);
++	writel(0x508d425a, base + 0xec);
++	writel(0x861, base + 0xf0);
++
++	writel(0xae5c410f, base + 0xe0);
++	hdmi_write_bits(base, 0xe0, 0x01, 0x03, 29);	/* bias current */
++	hdmi_write_bits(base, 0xe0, 0x07, 0x0f, 18);	/* bias resistor */
++	hdmi_write_bits(base, 0xe0, 0x00, 0x03, 14);	/* good phase */
++
++	writel(0x0000000d | (color_depth << 4), base + 0x34);
++
++	hdmi_pll_config(base, pixel_clock, bit_depth);
++	writel(0x00, base + 0xe4);
++	writel(0x03, base + 0xe4);
++	udelay(100);
++
++	writel(0x1c208000 | bit_depth, base + 0x28);
++}
++
++static int spacemit_hdmi_enable(struct udevice *dev, int panel_bpp,
++				const struct display_timing *timing)
++{
++	struct spacemit_hdmi_priv *priv = dev_get_priv(dev);
++
++	hdmi_init(priv->base, SPACEMIT_HDMI_PIXCLK_KHZ, EIGHT_BPP);
++
++	return 0;
++}
++
++static int spacemit_hdmi_probe(struct udevice *dev)
++{
++	struct spacemit_hdmi_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	priv->base = dev_remap_addr(dev);
++	if (!priv->base)
++		return -EINVAL;
++
++	ret = clk_get_by_index(dev, 0, &priv->mclk);
++	if (ret)
++		return ret;
++
++	ret = reset_get_by_index(dev, 0, &priv->reset);
++	if (ret)
++		return ret;
++
++	ret = reset_deassert(&priv->reset);
++	if (ret)
++		return ret;
++
++	ret = clk_enable(&priv->mclk);
++	if (ret)
++		return ret;
++
++	ret = clk_set_rate(&priv->mclk, HDMI_MCLK_RATE);
++	if (IS_ERR_VALUE(ret))
++		log_warning("hdmi: mclk rate %d: %d\n", HDMI_MCLK_RATE, ret);
++
++	ret = hdmi_phy_wait_for_hpd(priv->base);
++	if (ret) {
++		log_info("HDMI: no display connected\n");
++		return ret;
++	}
++
++	return 0;
++}
++
++static const struct dm_display_ops spacemit_hdmi_ops = {
++	.enable = spacemit_hdmi_enable,
++};
++
++static const struct udevice_id spacemit_hdmi_ids[] = {
++	{ .compatible = "spacemit,hdmi" },
++	{ }
++};
++
++U_BOOT_DRIVER(spacemit_hdmi) = {
++	.name = "spacemit_hdmi",
++	.id = UCLASS_DISPLAY,
++	.of_match = spacemit_hdmi_ids,
++	.ops = &spacemit_hdmi_ops,
++	.probe = spacemit_hdmi_probe,
++	.priv_auto = sizeof(struct spacemit_hdmi_priv),
++};
+diff --git a/drivers/video/spacemit/spacemit_video.h b/drivers/video/spacemit/spacemit_video.h
+new file mode 100644
+index 000000000..cdf4324bf
+--- /dev/null
++++ b/drivers/video/spacemit/spacemit_video.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * SpacemiT K1 display: mode shared by the DPU and the HDMI transmitter.
++ *
++ * Ported from SpacemiT's vendor U-Boot (uboot-2022.10, branch k1-bl-v2.2.y).
++ *
++ * Copyright (C) 2023 Spacemit Co., Ltd.
++ */
++
++#ifndef _SPACEMIT_VIDEO_H_
++#define _SPACEMIT_VIDEO_H_
++
++/* the vendor HDMI path only drives 1920x1080@60 (CEA-861 VIC 16) */
++#define SPACEMIT_HDMI_XRES		1920
++#define SPACEMIT_HDMI_YRES		1080
++#define SPACEMIT_HDMI_PIXCLK_KHZ	148500
++
++#endif
+-- 
+2.56.1
+
