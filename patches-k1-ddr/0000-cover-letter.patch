@@ -17,6 +17,9 @@ Changes in v2:
 - Patch 1/3: removed the trailing blank line at end of file in Kconfig,
   Makefile, k1_ddr_spl.c, k1_ddrt_io.h and k1_ddr.h; moved long log
   format strings to their own line (checkpatch line length).
+- Patch 1/3: on 16 GiB parts, send MR21 again after the last mode
+  register access. Without it, addresses 4 GiB apart in a rank alias, and
+  Linux hung once a test touched more than about 1.3 GiB.
 - Patch 2/3: declare the ddr_fw binman symbols with
   binman_sym_declare_optional() instead of wrapping them and the blob
   path in #if !IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR); dropped unrelated
@@ -47,8 +50,14 @@ Testing:
   with 0 errors.
 - LPDDR4 (non-X) and native single-rank x16 paths are enabled in code
   but untested on silicon.
-- v2 is build-tested only (spacemit_k1_defconfig, with and without
-  CONFIG_SPL_SPACEMIT_K1_DDR); not yet re-run on silicon.
+- The v2 driver code, in a tree based on next, was run on the 16 GiB
+  BPI-F3 at 2400 MT/s: 16 regions across both ranks are distinct, and
+  Linux 7.4.0-rc4 soaks of up to 6 GiB from four and eight processes
+  pass without errors. An SPL built from this rebased series plus the
+  other patches of this repository passes the same checks on that board,
+  booting from eMMC.
+- The same v2 driver code on the 8 GiB BPI-F3 at 2400 MT/s: 8 regions
+  are distinct, and the same Linux 7.4.0-rc4 soaks pass without errors.
 
 Questions for reviewers:
 1. Should CONFIG_SPL_SPACEMIT_K1_DDR be called directly from
@@ -74,12 +83,12 @@ Thalles Campagnani (3):
  drivers/ram/Makefile                      |   1 +
  drivers/ram/spacemit/Kconfig              |   9 +
  drivers/ram/spacemit/Makefile             |   9 +
- drivers/ram/spacemit/k1_ddr_boot.c        | 300 +++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.c        | 306 +++++++++++
  drivers/ram/spacemit/k1_ddr_boot.h        | 116 ++++
  drivers/ram/spacemit/k1_ddr_eye.c         | 438 +++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h         |  32 ++
- drivers/ram/spacemit/k1_ddr_init.c        | 622 +++++++++++++++++++++
- drivers/ram/spacemit/k1_ddr_init.h        |  62 +++
+ drivers/ram/spacemit/k1_ddr_init.c        | 628 +++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_init.h        |  69 +++
  drivers/ram/spacemit/k1_ddr_spl.c         | 116 ++++
  drivers/ram/spacemit/k1_ddr_tables.c      | 213 ++++++++
  drivers/ram/spacemit/k1_ddr_tables.h      |  86 +++
@@ -89,7 +98,7 @@ Thalles Campagnani (3):
  drivers/ram/spacemit/k1_ddrt_priv.h       |  25 +
  drivers/ram/spacemit/k1_ddrt_regs.h       | 277 ++++++++++
  include/spacemit/k1_ddr.h                 |  21 +
- 27 files changed, 3172 insertions(+), 34 deletions(-)
+ 27 files changed, 3191 insertions(+), 34 deletions(-)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c

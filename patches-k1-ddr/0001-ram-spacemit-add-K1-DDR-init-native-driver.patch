@@ -1,4 +1,4 @@
-From 569363690566477f14fce9ba150e1d89e75adaa1 Mon Sep 17 00:00:00 2001
+From 2ff2e6596a1e265a573d6e5294a410dd95089062 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:36 -0300
 Subject: [RFC PATCH v2 1/3] ram: spacemit: add K1 DDR init native driver
@@ -14,6 +14,11 @@ independent memory-pattern Vref and per-DQ eye centering across all
 frequency points, and supports automatic rate fallback
 (2666->2400->1066, 2133/1333->1200->1066, 2400/1200->1066).
 
+On 16 GiB boards, the MR21 write with bit 7 set must be the last mode
+register access. Otherwise addresses 4 GiB apart in a rank alias, and
+Linux hangs once it uses them. The driver sends it again after the last
+check and after the eye training.
+
 Tested on Banana Pi BPI-F3 (8 GiB Samsung LPDDR4X and 16 GiB Micron
 LPDDR4X) across 1066..2666 MT/s, including multi-core Linux 6.6.63
 memory soaks up to 8 GiB with 0 errors. LPDDR4 (non-X) and native
@@ -27,22 +32,22 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/ram/Makefile                 |   1 +
  drivers/ram/spacemit/Kconfig         |   9 +
  drivers/ram/spacemit/Makefile        |   9 +
- drivers/ram/spacemit/k1_ddr_boot.c   | 300 +++++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.c   | 306 +++++++++++++
  drivers/ram/spacemit/k1_ddr_boot.h   | 116 +++++
  drivers/ram/spacemit/k1_ddr_eye.c    | 438 +++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h    |  32 ++
- drivers/ram/spacemit/k1_ddr_init.c   | 622 ++++++++++++++++++++++++++
- drivers/ram/spacemit/k1_ddr_init.h   |  62 +++
+ drivers/ram/spacemit/k1_ddr_init.c   | 628 +++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_init.h   |  69 +++
  drivers/ram/spacemit/k1_ddr_spl.c    | 116 +++++
  drivers/ram/spacemit/k1_ddr_tables.c | 213 +++++++++
  drivers/ram/spacemit/k1_ddr_tables.h |  86 ++++
- drivers/ram/spacemit/k1_ddrt.c       | 627 +++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddrt.c       | 627 ++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddrt.h       | 116 +++++
  drivers/ram/spacemit/k1_ddrt_io.h    |  40 ++
  drivers/ram/spacemit/k1_ddrt_priv.h  |  25 ++
  drivers/ram/spacemit/k1_ddrt_regs.h  | 277 ++++++++++++
  include/spacemit/k1_ddr.h            |  21 +
- 21 files changed, 3114 insertions(+)
+ 21 files changed, 3133 insertions(+)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
@@ -138,10 +143,10 @@ index 00000000..9ff0d06b
 +	k1_ddr_spl.o
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
 new file mode 100644
-index 00000000..f5ba6c5c
+index 00000000..ee9bc7a2
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.c
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,306 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -387,11 +392,12 @@ index 00000000..f5ba6c5c
 +	if (rc)
 +		return k1_boot_end(&b, rc, K1_STEP_TRAIN);
 +
-+	if (rep->size_mb == 16384)
-+		k1_ddr_mr_write(&b.hw, K1_MR21_16G);
++	k1_ddr_mr21_16g(&b.hw, rep->size_mb);
 +	rc = k1_boot_dfc(&b, rep->final_pp);
 +	if (rc)
 +		return k1_boot_end(&b, rc, K1_STEP_DFC);
++	/* again: the MR14 check after the DFC undoes it */
++	k1_ddr_mr21_16g(&b.hw, rep->size_mb);
 +	return k1_boot_end(&b, K1_DDRT_OK, K1_STEP_NONE);
 +}
 +
@@ -422,6 +428,11 @@ index 00000000..f5ba6c5c
 +				rc = arc;
 +				rep->rc = arc;
 +				rep->fail_step = K1_STEP_TRAIN;
++			} else {
++				const struct k1_ddr_hw hw = k1_ddr_hw_init(cfg, env);
++
++				/* after() may access mode registers */
++				k1_ddr_mr21_16g(&hw, rep->size_mb);
 +			}
 +		}
 +		const u32 next = k1_ddr_fallback_rate(rate);
@@ -1048,10 +1059,10 @@ index 00000000..54549b33
 +#endif /* K1_DDR_EYE_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
 new file mode 100644
-index 00000000..96f21b77
+index 00000000..28b1b479
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.c
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,628 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1211,6 +1222,12 @@ index 00000000..96f21b77
 +	k1_w32(k1_mc(hw, K1_MC_CA_CMD),
 +	       K1_CA_MR_WRITE | k1_cs_field(hw) | (mr & 0xff));
 +	k1_udelay(hw->env, K1_MRW_US);
++}
++
++void k1_ddr_mr21_16g(const struct k1_ddr_hw *hw, u32 size_mb)
++{
++	if (size_mb == 16384)
++		k1_ddr_mr_write(hw, K1_MR21_16G);
 +}
 +
 +static void k1_write_io(const struct k1_ddr_hw *hw, u32 off)
@@ -1676,10 +1693,10 @@ index 00000000..96f21b77
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_init.h b/drivers/ram/spacemit/k1_ddr_init.h
 new file mode 100644
-index 00000000..4cfabdae
+index 00000000..a1c89e66
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,69 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/* Building blocks of the K1 DDR bring-up, sequenced by k1_ddr_boot(). */
@@ -1740,6 +1757,13 @@ index 00000000..4cfabdae
 +
 +/* MR write from the active bank; mr is the low byte of the command */
 +void k1_ddr_mr_write(const struct k1_ddr_hw *hw, u32 mr);
++
++/*
++ * 16 GiB only, no-op for other sizes: MR21 with bit 7, without which each
++ * rank aliases every 4 GiB. A later mode register access undoes it (seen
++ * after a single MRR), so this must be the last write to CA_CMD.
++ */
++void k1_ddr_mr21_16g(const struct k1_ddr_hw *hw, u32 size_mb);
 +
 +#endif /* K1_DDR_INIT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
@@ -3318,5 +3342,5 @@ index 00000000..e9ac258b
 +
 +#endif /* _SPACEMIT_K1_DDR_H */
 -- 
-2.56.1
+2.47.3
 
