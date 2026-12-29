@@ -1,6 +1,6 @@
-From 5e2eb7f1c88d8ccb2ee93c2a2443c1c471ca6cde Mon Sep 17 00:00:00 2001
+From 0f0345ac13c9261ab895883b96ab6b6b4786fd04 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Sat, 21 Nov 2026 15:57:36 -0300
+Date: Tue, 29 Dec 2026 02:19:01 -0300
 Subject: [RFC PATCH v2 1/5] ram: spacemit: add K1 DDR init native driver
 
 Add a clean-room, GPL-2.0-or-later LPDDR4/4X DDR controller and PHY
@@ -10,7 +10,7 @@ need for the external proprietary ddr_fw.bin blob.
 The driver brings up PLL1/PLL2, runs MC/PHY Device_Init, detects
 x8/x16 geometry and density via MR8, programs the address map and
 hardware DFC table, performs PI write-leveling/read-gate plus
-independent memory-pattern Vref and per-DQ eye centering at every
+independent memory-pattern Vref, per-DQ and DMI centering at every
 frequency point in use, and supports automatic rate fallback
 (2666->2400->2133->1333->1200->1066).
 
@@ -30,11 +30,11 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/Makefile                     |   1 +
  drivers/ram/Kconfig                  |   1 +
  drivers/ram/Makefile                 |   1 +
- drivers/ram/spacemit/Kconfig         |  49 +++
+ drivers/ram/spacemit/Kconfig         |  94 ++++
  drivers/ram/spacemit/Makefile        |   9 +
  drivers/ram/spacemit/k1_ddr_boot.c   | 307 +++++++++++++
  drivers/ram/spacemit/k1_ddr_boot.h   | 119 +++++
- drivers/ram/spacemit/k1_ddr_eye.c    | 444 +++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_eye.c    | 517 ++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h    |  32 ++
  drivers/ram/spacemit/k1_ddr_init.c   | 628 +++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_init.h   |  69 +++
@@ -45,9 +45,9 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/ram/spacemit/k1_ddrt.h       | 116 +++++
  drivers/ram/spacemit/k1_ddrt_io.h    |  40 ++
  drivers/ram/spacemit/k1_ddrt_priv.h  |  25 ++
- drivers/ram/spacemit/k1_ddrt_regs.h  | 277 ++++++++++++
+ drivers/ram/spacemit/k1_ddrt_regs.h  | 278 ++++++++++++
  include/spacemit/k1_ddr.h            |  21 +
- 21 files changed, 3287 insertions(+)
+ 21 files changed, 3406 insertions(+)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
@@ -113,10 +113,10 @@ index 82afd5fcbc..54710b6c89 100644
  endif
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
 new file mode 100644
-index 0000000000..1fb4438015
+index 0000000000..100d169484
 --- /dev/null
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,94 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +
 +config SPL_SPACEMIT_K1_DDR
@@ -129,22 +129,32 @@ index 0000000000..1fb4438015
 +
 +	  If unsure, say Y.
 +
-+config SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
-+	int "K1 DDR data rate override (MT/s)"
++config SPL_SPACEMIT_K1_DDR_OVERRIDE
++	bool "Replace values of the K1 DDR driver"
 +	depends on SPL_SPACEMIT_K1_DDR
-+	range 0 2666
++	help
++	  Use the values of the SPL_SPACEMIT_K1_DDR_OVERRIDE_* options
++	  instead of the ones of the driver and of the board EEPROM. Without
++	  this option they are ignored.
++
++	  If unsure, say N.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
++	int "K1 DDR data rate override (MT/s)" if SPL_SPACEMIT_K1_DDR_OVERRIDE
++	depends on SPL_SPACEMIT_K1_DDR
++	range 1066 2666 if SPL_SPACEMIT_K1_DDR_OVERRIDE
++	default 2666 if SPL_SPACEMIT_K1_DDR_OVERRIDE
 +	default 0
 +	help
-+	  Data rate to train the DRAM at, in MT/s. With 0, SPL uses the
-+	  rate stored in the board EEPROM or, if there is none, 2666.
++	  Data rate to train the DRAM at, in MT/s, instead of the one stored
++	  in the board EEPROM. It cannot be left to the driver.
 +
-+	  Any other value is used instead of the EEPROM one: 2666, 2400,
-+	  2133, 1333, 1200 or 1066.
++	  The rates are 2666, 2400, 2133, 1333, 1200 and 1066.
 +
 +	  If the training fails, SPL retries at the next lower rate of
 +	  2666, 2400, 2133, 1333, 1200 and 1066.
 +
-+config SPL_SPACEMIT_K1_DDR_EYE_CENTER
++config SPL_SPACEMIT_K1_DDR_CENTERING_EYE
 +	bool "Center the K1 DDR data eye with memory patterns"
 +	depends on SPL_SPACEMIT_K1_DDR
 +	default y
@@ -153,6 +163,41 @@ index 0000000000..1fb4438015
 +	  of every data lane to the center of the eye found with memory
 +	  patterns. This is most of the DDR initialization time, about
 +	  3 seconds instead of less than 1.
++
++	  If unsure, say Y.
++
++config SPL_SPACEMIT_K1_DDR_CENTERING_DMI
++	bool "Center the K1 DDR DMI lines too"
++	depends on SPL_SPACEMIT_K1_DDR_CENTERING_EYE
++	default y
++	help
++	  Also move the delays of the DMI line of each byte to the center of
++	  their window. This line says if the byte was sent inverted, so one
++	  wrong bit in it makes the whole byte wrong. The training done by the
++	  PHY engine can leave it close to an edge.
++
++	  If unsure, say Y.
++
++config SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF
++	bool "Center the K1 DDR read Vref"
++	depends on SPL_SPACEMIT_K1_DDR_CENTERING_EYE
++	default y
++	help
++	  Several values of the read Vref of the PHY often give the same,
++	  widest eye. Use the one in the middle of them, instead of the
++	  lowest.
++
++	  If unsure, say Y.
++
++config SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF
++	bool "Center the K1 DDR write Vref"
++	depends on SPL_SPACEMIT_K1_DDR_CENTERING_EYE
++	default y
++	help
++	  Several values of the write Vref of the DRAM, MR14, often give the
++	  same, widest eye. Use the one in the middle of them, instead of the
++	  lowest. They often do not end at 36, the highest value tried
++	  otherwise, so the search goes on, up to 50.
 +
 +	  If unsure, say Y.
 +
@@ -621,10 +666,10 @@ index 0000000000..3199135a9b
 +#endif /* K1_DDR_BOOT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
 new file mode 100644
-index 0000000000..ed17df86b3
+index 0000000000..e604e39e83
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,517 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -657,9 +702,13 @@ index 0000000000..ed17df86b3
 +#define K1_EYE_RXV_W ((u32)(32))
 +#define K1_EYE_RX_W ((u32)(64))		/* 256 B, delay search */
 +#define K1_EYE_TX_W ((u32)(32))		/* 128 B */
++#define K1_EYE_DMI_W ((u32)(256))		/* 1 KiB, DMI delays */
 +#define K1_EYE_FINE_W ((u32)(1024))		/* 4 KiB, edge confirm */
 +#define K1_EYE_VFY_W ((u32)(2048))		/* 8 KiB */
 +#define K1_EYE_MRW_US ((u32)(1))
++/* MR14 goes up to 50 */
++#define K1_EYE_N_TXV \
++	(IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF) ? 30 : K1_N_VREF)
 +
 +static inline u32 k1_eye_pat(u32 i, u32 salt)
 +{
@@ -904,6 +953,20 @@ index 0000000000..ed17df86b3
 +	k1_udelay(env, K1_EYE_MRW_US);
 +}
 +
++/* the middle of the Vref steps with the widest eye, which may have gaps */
++static u32 k1_eye_vref_mid(const u32 *width, u32 n, u32 best)
++{
++	u32 sum = 0, cnt = 0;
++
++	for (u32 i = 0; i < n; i++) {
++		if (width[i] == best) {
++			sum += i;
++			cnt++;
++		}
++	}
++	return best ? sum / cnt : 0;
++}
++
 +/* Sub-PHY A = bytes 0/1 (VREF0), B = bytes 2/3 (VREF1). */
 +static u32 k1_eye_train_rx_vref(u32 *mem,
 +				const struct k1_ddrt_env *env,
@@ -930,6 +993,8 @@ index 0000000000..ed17df86b3
 +				step_best = step;
 +			}
 +		}
++		if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF))
++			step_best = k1_eye_vref_mid(width, K1_N_VREF, win_best);
 +		best[sub] = step_best;
 +		k1_eye_set_rx_vref(slice, sub, step_best);
 +		k1_log(env,
@@ -948,22 +1013,27 @@ index 0000000000..ed17df86b3
 +				const struct k1_ddrt_env *env,
 +				     uintptr_t ddr, u32 cs_num, u32 fp)
 +{
-+	u32 width[K1_N_VREF];
++	u32 width[K1_EYE_N_TXV];
 +	u32 win_best = 0, step_best = 0;
-+	u32 mr14;
++	u32 mr14, n = 0;
 +
-+	for (u32 i = 0; i < K1_N_VREF; i++) {
++	for (u32 i = 0; i < K1_EYE_N_TXV; i++) {
 +		const u32 v = K1_TX_VREF_SEED0 + i;
 +
 +		k1_eye_set_mr14(ddr, cs_num, v, env);
 +		width[i] = k1_eye_min_width(mem, ddr, fp, 0, 0, K1_N_BYTES,
 +					    K1_BYTE_TX_DQ, K1_TX_DLY_MASK, 48,
 +					    K1_EYE_TXV_W, true);
++		n = i + 1;
 +		if (width[i] > win_best) {
 +			win_best = width[i];
 +			step_best = i;
++		} else if (n > K1_N_VREF && width[i] < win_best) {
++			break;
 +		}
 +	}
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF))
++		step_best = k1_eye_vref_mid(width, n, win_best);
 +	mr14 = K1_TX_VREF_SEED0 + step_best;
 +	k1_eye_set_mr14(ddr, cs_num, mr14, env);
 +	k1_log(env,
@@ -973,6 +1043,9 @@ index 0000000000..ed17df86b3
 +	       width[4], width[5], width[6], width[7],
 +	       width[8], width[9], width[10], width[11],
 +	       width[12], width[13], width[14], width[15]);
++	for (u32 i = K1_N_VREF; i < n; i++)
++		k1_log(env, "indep: fp%u tx mr14 %u width %u\n", fp,
++		       K1_TX_VREF_SEED0 + i, width[i]);
 +	return mr14;
 +}
 +
@@ -1008,6 +1081,47 @@ index 0000000000..ed17df86b3
 +	       width[0], width[1], width[2], width[3]);
 +}
 +
++/*
++ * The DMI line has the DBI flag of reads and the mask of partial writes. Other
++ * data is written first in the TX case, as a write that is masked by mistake
++ * would leave the right data in place.
++ */
++static void k1_eye_train_dmi(u32 *mem, const struct k1_ddrt_env *env,
++			     uintptr_t ddr, u32 fp, u32 cs, bool tx)
++{
++	const u32 reg = tx ? K1_BYTE_TX_DM : K1_BYTE_RX_DM;
++	const u32 mask = tx ? K1_TX_DLY_MASK : K1_RX_DLY_MASK;
++	u8 pass[64];
++
++	k1_eye_fill(mem, K1_EYE_DMI_W, 0);
++	for (u32 b = 0; b < K1_N_BYTES; b++) {
++		const uintptr_t a = k1_eye_lane(ddr, fp, cs, b, reg, 0);
++		const u32 save = k1_r32(a);
++		u32 w;
++		int lo;
++
++		for (u32 c = 0; c <= mask; c++) {
++			k1_rmw32(a, ~mask, c);
++			if (tx) {
++				k1_eye_fill(mem, K1_EYE_DMI_W, 7);
++				k1_eye_fill(mem, K1_EYE_DMI_W, 0);
++			}
++			pass[c] = !k1_eye_bad(mem, K1_EYE_DMI_W, 0);
++		}
++		w = k1_eye_window(pass, mask + 1, &lo);
++		k1_w32(a, save);
++		if (w)
++			k1_rmw32(a, ~mask, (u32)lo + w / 2);
++		k1_log(env, "indep: fp%u cs%u %s b%u dmi was %u window %d+%u\n",
++		       fp, cs, tx ? "tx" : "rx", b, save & mask, lo, w);
++	}
++}
++
++static bool k1_eye_dmi(void)
++{
++	return IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI);
++}
++
 +static u32 k1_eye_train_rank(u32 *mem,
 +			     const struct k1_ddrt_env *env, uintptr_t ddr,
 +				  u32 fp, u32 cs)
@@ -1019,9 +1133,13 @@ index 0000000000..ed17df86b3
 +	for (u32 b = 0; b < K1_N_BYTES; b++)
 +		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "rx", K1_BYTE_RX_DQ,
 +				  K1_RX_DLY_MASK, 32, K1_EYE_RX_W, false);
++	if (k1_eye_dmi())
++		k1_eye_train_dmi(mem, env, ddr, fp, cs, false);
 +	for (u32 b = 0; b < K1_N_BYTES; b++)
 +		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "tx", K1_BYTE_TX_DQ,
 +				  K1_TX_DLY_MASK, 48, K1_EYE_TX_W, true);
++	if (k1_eye_dmi())
++		k1_eye_train_dmi(mem, env, ddr, fp, cs, true);
 +	for (u32 s = 1; s <= 3; s++) {
 +		k1_eye_fill(mem, K1_EYE_VFY_W, s);
 +		bad += k1_eye_bad(mem, K1_EYE_VFY_W, s);
@@ -1818,7 +1936,7 @@ index 0000000000..a1c89e66de
 +#endif /* K1_DDR_INIT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
 new file mode 100644
-index 0000000000..261d4a4e81
+index 0000000000..9f5f28cd31
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
 @@ -0,0 +1,217 @@
@@ -1894,7 +2012,7 @@ index 0000000000..261d4a4e81
 +
 +static int k1_spl_eye(struct k1_spl_obs *o, u32 pp)
 +{
-+	if (!IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER))
++	if (!IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE))
 +		return 0;
 +	return k1_ddr_eye_measure(o->ddr, o->cs_num, pp, o->env);
 +}
@@ -2020,7 +2138,7 @@ index 0000000000..261d4a4e81
 +	cfg.data_rate = data_rate;
 +	log_info("k1-ddr: training requested at %u MT/s (fp%u), eye centering %s\n",
 +		 data_rate, k1_ddr_final_fp(data_rate),
-+		 IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER) ?
++		 IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE) ?
 +		 "enabled" : "disabled");
 +
 +	rc = k1_ddr_boot_fallback(&cfg, &env, &rep, k1_spl_prepare,
@@ -3187,10 +3305,10 @@ index 0000000000..63efde5efa
 +#endif /* K1_DDRT_PRIV_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
 new file mode 100644
-index 0000000000..cc5bcf5956
+index 0000000000..897aea784d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_regs.h
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,278 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -3267,6 +3385,7 @@ index 0000000000..cc5bcf5956
 +#define K1_BYTE_TX_DM ((u32)(0x20))
 +#define K1_BYTE_WL ((u32)(0x24))
 +#define K1_BYTE_RX_DQ ((u32)(0x30))
++#define K1_BYTE_RX_DM ((u32)(0x50))
 +#define K1_BYTE_GATE ((u32)(0x70))
 +
 +#define K1_PHY_INIT_VAL ((u32)(512))

@@ -1,6 +1,6 @@
-From bd5799d103803450797d96430674e356ee60208e Mon Sep 17 00:00:00 2001
+From 5d41f5089efe4e9593a74cddadc9c1dbc31def7f Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Sat, 21 Nov 2026 15:57:38 -0300
+Date: Tue, 29 Dec 2026 02:19:02 -0300
 Subject: [RFC PATCH v2 3/5] doc: spacemit: update K1 build instructions for
  native DDR init
 
@@ -13,11 +13,11 @@ DEBUG logging instructions.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- doc/board/spacemit/k1-spl.rst | 61 +++++++++++++++++++----------------
- 1 file changed, 34 insertions(+), 27 deletions(-)
+ doc/board/spacemit/k1-spl.rst | 68 +++++++++++++++++++++--------------
+ 1 file changed, 41 insertions(+), 27 deletions(-)
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 69ebfc5ccb..53e8ce83e4 100644
+index 69ebfc5ccb..11fc758a83 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -60,18 +60,18 @@ Default baudrate: 115200.
@@ -81,7 +81,7 @@ index 69ebfc5ccb..53e8ce83e4 100644
      DDR is ready
      SPL: Unsupported Boot Device!
      SPL: failed to boot from all boot devices
-@@ -219,21 +216,31 @@ shows output like::
+@@ -219,21 +216,38 @@ shows output like::
  
  To walk through the key lines:
  
@@ -97,13 +97,20 @@ index 69ebfc5ccb..53e8ce83e4 100644
 -If SPL hangs before printing DDR messages, verify that ``DDR_FW_FILE`` was set
 -during build and that ``ddr_fw.bin`` is not empty.
 +The requested data rate is the one stored in the board EEPROM or, if there is
-+none, 2666 MT/s. Set ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use
-+another one: 2666, 2400, 2133, 1333, 1200 or 1066. If the training fails, SPL
-+retries at 2400, 2133, 1333, 1200 and 1066 MT/s, in this order.
-+``CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER`` (enabled by default) centers the data eye
-+with memory patterns after the training by the PHY engine, and takes most of
-+the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS`` adds a line
-+with the DRAM timings in use (CL, tRCD, tRP...).
++none, 2666 MT/s. Enable ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE`` and set
++``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use another one: 2666, 2400,
++2133, 1333, 1200 or 1066. If the training fails, SPL retries at 2400, 2133,
++1333, 1200 and 1066 MT/s, in this order.
++``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE`` (enabled by default) centers the
++data eye with memory patterns after the training by the PHY engine, and takes
++most of the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI``
++(enabled by default) does the same with the DMI line of each byte.
++``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF`` and
++``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF`` (enabled by default) use the
++middle of the read and write Vref values with the widest eye, not the lowest
++one.
++``CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS`` adds a line with the DRAM timings in
++use (CL, tRCD, tRP...).
 +
 +If ``CONFIG_SPL_SPACEMIT_K1_DDR`` is disabled and SPL hangs before printing
 +DDR messages, verify that ``DDR_FW_FILE`` was set during build and that

@@ -1,60 +1,60 @@
-From 866f359c028787d8045b0f3bc0f5e5cfcfdf6883 Mon Sep 17 00:00:00 2001
+From f6f57c78d79ca8cd607e3d05df34a91401be8dcb Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Mon, 28 Dec 2026 23:44:39 -0300
+Date: Tue, 29 Dec 2026 02:33:02 -0300
 Subject: [RFC PATCH v2 4/5] ram: spacemit: k1: let the configuration override
  training values
 
 Boards and DRAM parts may need values that are not in the tables of the
 driver. Add options to replace the data rate, the frequency point, the
 main timings, the drive strengths, ODT, Vref and the supply voltages:
-CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*.
+CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*. They are ignored without
+CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE.
 
 The rest of the timings are the ones of 2666 MT/s, scaled to the same time
 at the data rate in use. The change to that rate is the last one, from a
 frequency point that runs from the other PLL. After the training and the
-eye centering, which now includes the DMI lines, a pattern is written and
-read back in each rank. If anything fails, the supplies go back to normal
-and SPL trains with the tables of the driver, as before.
+eye centering, a pattern is written and read back in each rank. If
+anything fails, the supplies go back to normal and SPL trains with the
+tables of the driver, as before.
 
 This is only for x8 parts, the ones that could be tested.
 
-With no value replaced, the default, SPL is the same as before, byte by
+Without that option, the default, SPL is the same as before, byte by
 byte.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- doc/board/spacemit/k1-spl.rst       |  39 +-
- drivers/ram/spacemit/Kconfig        | 214 ++++++++++-
- drivers/ram/spacemit/Makefile       |   2 +
- drivers/ram/spacemit/k1_ddr_boot.c  |  18 +
- drivers/ram/spacemit/k1_ddr_eye.c   |  54 +++
- drivers/ram/spacemit/k1_ddr_init.c  |  13 +-
- drivers/ram/spacemit/k1_ddr_spl.c   |  91 ++++-
- drivers/ram/spacemit/k1_ddr_tune.c  | 550 ++++++++++++++++++++++++++++
- drivers/ram/spacemit/k1_ddr_tune.h  | 123 +++++++
- drivers/ram/spacemit/k1_ddrt.c      |   7 +
- drivers/ram/spacemit/k1_ddrt_regs.h |   1 +
- 11 files changed, 1099 insertions(+), 13 deletions(-)
+ doc/board/spacemit/k1-spl.rst      |  42 ++-
+ drivers/ram/spacemit/Kconfig       | 217 ++++++++++-
+ drivers/ram/spacemit/Makefile      |   2 +
+ drivers/ram/spacemit/k1_ddr_boot.c |  18 +
+ drivers/ram/spacemit/k1_ddr_eye.c  |  30 +-
+ drivers/ram/spacemit/k1_ddr_init.c |  13 +-
+ drivers/ram/spacemit/k1_ddr_spl.c  |  94 ++++-
+ drivers/ram/spacemit/k1_ddr_tune.c | 566 +++++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_tune.h | 139 +++++++
+ drivers/ram/spacemit/k1_ddrt.c     |   7 +
+ 10 files changed, 1110 insertions(+), 18 deletions(-)
  create mode 100644 drivers/ram/spacemit/k1_ddr_tune.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_tune.h
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 53e8ce83e4..c56c092f80 100644
+index 11fc758a83..a652f8bc89 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
-@@ -225,8 +225,9 @@ To walk through the key lines:
- 
+@@ -226,8 +226,9 @@ To walk through the key lines:
  The requested data rate is the one stored in the board EEPROM or, if there is
- none, 2666 MT/s. Set ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use
--another one: 2666, 2400, 2133, 1333, 1200 or 1066. If the training fails, SPL
--retries at 2400, 2133, 1333, 1200 and 1066 MT/s, in this order.
-+another one: 2666, 2400, 2133, 1333, 1200 or 1066, or any other from 700 to
-+4300 (see below). If the training fails, SPL retries at 2400, 2133, 1333, 1200
-+and 1066 MT/s, in this order.
- ``CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER`` (enabled by default) centers the data eye
- with memory patterns after the training by the PHY engine, and takes most of
- the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS`` adds a line
-@@ -242,6 +243,40 @@ DDR messages, verify that ``DDR_FW_FILE`` was set during build and that
+ none, 2666 MT/s. Enable ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE`` and set
+ ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use another one: 2666, 2400,
+-2133, 1333, 1200 or 1066. If the training fails, SPL retries at 2400, 2133,
+-1333, 1200 and 1066 MT/s, in this order.
++2133, 1333, 1200 or 1066, or any other from 700 to 4300 (see below). If the
++training fails, SPL retries at 2400, 2133, 1333, 1200 and 1066 MT/s, in this
++order.
+ ``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE`` (enabled by default) centers the
+ data eye with memory patterns after the training by the PHY engine, and takes
+ most of the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI``
+@@ -249,6 +250,43 @@ DDR messages, verify that ``DDR_FW_FILE`` was set during build and that
     add ``#define DEBUG`` at the top of ``drivers/ram/spacemit/k1_ddr_spl.c``
     (or ``board/spacemit/k1/spl.c`` when using the legacy blob) and rebuild.
  
@@ -62,14 +62,17 @@ index 53e8ce83e4..c56c092f80 100644
 +~~~~~~~~~~~~~~~~~~~~~~~~~
 +
 +The ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*`` options replace values of the
-+driver in every boot. They are in the menu "Values that replace the ones of the
-+K1 DDR driver". With 0 a value is left to the driver.
++driver in every boot, if ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE`` is enabled.
++Without it they are ignored. They are in the menu "Values that replace the ones
++of the K1 DDR driver". ``RATE`` and ``FP`` always apply: they start as 2666 and
++2. ``RATE`` does not accept 0, and 0 in ``FP`` is fp0. With 0 any other value is
++left to the driver.
 +
 +==================================================  =========================
 +Option (after the common prefix)                    Value
 +==================================================  =========================
 +``RATE``                                            MT/s
-+``FP``                                              frequency point (2)
++``FP``                                              frequency point, 0 to 3
 +``CL``, ``WL``, ``GATE``                            clocks
 +``TRCD``, ``TRP``, ``TRAS``, ``TRC``, ``TRFC``      clocks
 +``SOCODT``, ``TXODT``, ``RXODT``                    ODT, register code
@@ -79,11 +82,11 @@ index 53e8ce83e4..c56c092f80 100644
 +``VDD``, ``VDD2``, ``VDD1``                         supply voltage, mV
 +==================================================  =========================
 +
-+If any of them is set, or the data rate is not one of the driver, SPL first
-+trains with these values. The timings that are not given are the ones of
-+2666 MT/s, for the same time in ns. This works only with x8 DRAM parts. If the
-+training or the memory check that follows fails, SPL restores the normal
-+voltages and trains again with the values of the driver.
++If ``FP`` is not 2, any other value is set, or the data rate is not one of the
++driver, SPL first trains with these values. The timings that are not given are
++the ones of 2666 MT/s, for the same time in ns. This works only with x8 DRAM
++parts. If the training or the memory check that follows fails, SPL restores the
++normal voltages and trains again with the values of the driver.
 +
 +.. warning::
 +
@@ -96,39 +99,37 @@ index 53e8ce83e4..c56c092f80 100644
  ~~~~~~~~~~~
  
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
-index 1fb4438015..3635b87bab 100644
+index 100d169484..01631a6347 100644
 --- a/drivers/ram/spacemit/Kconfig
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -13,14 +13,17 @@ config SPL_SPACEMIT_K1_DDR
+@@ -23,14 +23,17 @@ config SPL_SPACEMIT_K1_DDR_OVERRIDE
  config SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
- 	int "K1 DDR data rate override (MT/s)"
+ 	int "K1 DDR data rate override (MT/s)" if SPL_SPACEMIT_K1_DDR_OVERRIDE
  	depends on SPL_SPACEMIT_K1_DDR
--	range 0 2666
-+	range 0 4300
+-	range 1066 2666 if SPL_SPACEMIT_K1_DDR_OVERRIDE
++	range 700 4300 if SPL_SPACEMIT_K1_DDR_OVERRIDE
+ 	default 2666 if SPL_SPACEMIT_K1_DDR_OVERRIDE
  	default 0
  	help
- 	  Data rate to train the DRAM at, in MT/s. With 0, SPL uses the
- 	  rate stored in the board EEPROM or, if there is none, 2666.
+ 	  Data rate to train the DRAM at, in MT/s, instead of the one stored
+ 	  in the board EEPROM. It cannot be left to the driver.
  
--	  Any other value is used instead of the EEPROM one: 2666, 2400,
--	  2133, 1333, 1200 or 1066.
-+	  Any other value is used instead of the EEPROM one. The driver has
-+	  timings for 2666, 2400, 2133, 1333, 1200 and 1066. For another
-+	  rate, from 700 to 4300, the ones of 2666 are scaled, only for x8
-+	  DRAM parts. Rates above 2666 are overclocking: they may need higher
+-	  The rates are 2666, 2400, 2133, 1333, 1200 and 1066.
++	  The driver has timings for 2666, 2400, 2133, 1333, 1200 and 1066.
++	  For another rate the ones of 2666 are scaled, only for x8 DRAM
++	  parts. Rates above 2666 are overclocking: they may need higher
 +	  voltages, and a rate that trains can still corrupt data.
  
  	  If the training fails, SPL retries at the next lower rate of
  	  2666, 2400, 2133, 1333, 1200 and 1066.
-@@ -47,3 +50,208 @@ config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
+@@ -92,3 +95,213 @@ config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
  	  and one mode register read.
  
  	  If unsure, say N.
 +
 +menu "Values that replace the ones of the K1 DDR driver"
++	visible if SPL_SPACEMIT_K1_DDR_OVERRIDE
 +	depends on SPL_SPACEMIT_K1_DDR
-+
-+comment "With 0 a value is left to the driver"
 +
 +config SPL_SPACEMIT_K1_DDR_OVERRIDE_FP
 +	int "Frequency point"
@@ -136,7 +137,10 @@ index 1fb4438015..3635b87bab 100644
 +	default 2
 +	help
 +	  Frequency point of the controller for the final data rate. fp0 and
-+	  fp2 use PLL1, fp1 and fp3 use PLL2.
++	  fp2 use PLL1, fp1 and fp3 use PLL2. Here 0 is fp0: this value
++	  cannot be left to the driver.
++
++comment "With 0 the values below are left to the driver"
 +
 +config SPL_SPACEMIT_K1_DDR_OVERRIDE_CL
 +	int "CL (clocks)"
@@ -262,14 +266,16 @@ index 1fb4438015..3635b87bab 100644
 +	range 0 15
 +	default 0
 +	help
-+	  Used instead of the step with the widest eye.
++	  Used instead of the step with the widest eye. It needs
++	  SPL_SPACEMIT_K1_DDR_CENTERING_EYE.
 +
 +config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXFIX
 +	int "Final write Vref (MR14, 21 to 36)"
 +	range 0 36
 +	default 0
 +	help
-+	  Used instead of the value with the widest eye.
++	  Used instead of the value with the widest eye. It needs
++	  SPL_SPACEMIT_K1_DDR_CENTERING_EYE.
 +
 +config SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD
 +	int "Core supply (mV, 900 to 1160)"
@@ -296,7 +302,8 @@ index 1fb4438015..3635b87bab 100644
 +
 +endmenu
 +
-+config SPL_SPACEMIT_K1_DDR_OVERRIDE
++# a value that the tables of the driver do not have
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE
 +	def_bool y
 +	depends on SPL_SPACEMIT_K1_DDR
 +	depends on (SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 0 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 2666 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 2400 && \
@@ -391,7 +398,7 @@ index 60edafc1b3..f5aa8a2e3e 100644
  		if (rc)
  			return k1_boot_end(&b, rc, K1_STEP_DFC);
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
-index ed17df86b3..ca093dc678 100644
+index e604e39e83..467c02d86a 100644
 --- a/drivers/ram/spacemit/k1_ddr_eye.c
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
 @@ -16,6 +16,7 @@
@@ -402,18 +409,24 @@ index ed17df86b3..ca093dc678 100644
  #include "k1_ddrt_io.h"
  #include "k1_ddrt_priv.h"
  #include "k1_ddrt_regs.h"
-@@ -30,6 +31,7 @@
- #define K1_EYE_RXV_W ((u32)(32))
- #define K1_EYE_RX_W ((u32)(64))		/* 256 B, delay search */
- #define K1_EYE_TX_W ((u32)(32))		/* 128 B */
-+#define K1_EYE_DMI_W ((u32)(256))		/* 1 KiB, DMI delays */
- #define K1_EYE_FINE_W ((u32)(1024))		/* 4 KiB, edge confirm */
- #define K1_EYE_VFY_W ((u32)(2048))		/* 8 KiB */
+@@ -36,7 +37,8 @@
  #define K1_EYE_MRW_US ((u32)(1))
-@@ -303,6 +305,12 @@ static u32 k1_eye_train_rx_vref(u32 *mem,
+ /* MR14 goes up to 50 */
+ #define K1_EYE_N_TXV \
+-	(IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF) ? 30 : K1_N_VREF)
++	(IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF) || \
++	 IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) ? 30 : K1_N_VREF)
+ 
+ static inline u32 k1_eye_pat(u32 i, u32 salt)
+ {
+@@ -321,8 +323,15 @@ static u32 k1_eye_train_rx_vref(u32 *mem,
  				step_best = step;
  			}
  		}
+-		if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF))
++		if (k1_centering(K1_TUNE_CENRXV,
++				 IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF)))
+ 			step_best = k1_eye_vref_mid(width, K1_N_VREF, win_best);
 +		if (k1_tuned() && k1_tune.rx_vref != K1_TUNE_VREF_AUTO) {
 +			step_best = k1_tune.rx_vref;
 +			win_best = width[step_best];
@@ -423,10 +436,30 @@ index ed17df86b3..ca093dc678 100644
  		best[sub] = step_best;
  		k1_eye_set_rx_vref(slice, sub, step_best);
  		k1_log(env,
-@@ -337,6 +345,12 @@ static u32 k1_eye_train_tx_vref(u32 *mem,
- 			step_best = i;
+@@ -341,11 +350,15 @@ static u32 k1_eye_train_tx_vref(u32 *mem,
+ 				const struct k1_ddrt_env *env,
+ 				     uintptr_t ddr, u32 cs_num, u32 fp)
+ {
++	const bool center =
++		k1_centering(K1_TUNE_CENTXV,
++			     IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF));
++	const u32 n_max = center ? K1_EYE_N_TXV : K1_N_VREF;
+ 	u32 width[K1_EYE_N_TXV];
+ 	u32 win_best = 0, step_best = 0;
+ 	u32 mr14, n = 0;
+ 
+-	for (u32 i = 0; i < K1_EYE_N_TXV; i++) {
++	for (u32 i = 0; i < n_max; i++) {
+ 		const u32 v = K1_TX_VREF_SEED0 + i;
+ 
+ 		k1_eye_set_mr14(ddr, cs_num, v, env);
+@@ -360,8 +373,14 @@ static u32 k1_eye_train_tx_vref(u32 *mem,
+ 			break;
  		}
  	}
+-	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF))
++	if (center)
+ 		step_best = k1_eye_vref_mid(width, n, win_best);
 +	if (k1_tuned() && k1_tune.tx_vref != K1_TUNE_VREF_AUTO) {
 +		step_best = k1_tune.tx_vref - K1_TX_VREF_SEED0;
 +		win_best = width[step_best];
@@ -436,63 +469,16 @@ index ed17df86b3..ca093dc678 100644
  	mr14 = K1_TX_VREF_SEED0 + step_best;
  	k1_eye_set_mr14(ddr, cs_num, mr14, env);
  	k1_log(env,
-@@ -381,6 +395,42 @@ static void k1_eye_train_wl(u32 *mem, const struct k1_ddrt_env *env,
- 	       width[0], width[1], width[2], width[3]);
+@@ -447,7 +466,8 @@ static void k1_eye_train_dmi(u32 *mem, const struct k1_ddrt_env *env,
+ 
+ static bool k1_eye_dmi(void)
+ {
+-	return IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI);
++	return k1_centering(K1_TUNE_CENDMI,
++			    IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI));
  }
  
-+/*
-+ * The DMI line has the DBI flag of reads and the mask of partial writes. Other
-+ * data is written first in the TX case, as a write that is masked by mistake
-+ * would leave the right data in place.
-+ */
-+static void k1_eye_train_dmi(u32 *mem, const struct k1_ddrt_env *env,
-+			     uintptr_t ddr, u32 fp, u32 cs, bool tx)
-+{
-+	const u32 reg = tx ? K1_BYTE_TX_DM : K1_BYTE_RX_DM;
-+	const u32 mask = tx ? K1_TX_DLY_MASK : K1_RX_DLY_MASK;
-+	u8 pass[64];
-+
-+	k1_eye_fill(mem, K1_EYE_DMI_W, 0);
-+	for (u32 b = 0; b < K1_N_BYTES; b++) {
-+		const uintptr_t a = k1_eye_lane(ddr, fp, cs, b, reg, 0);
-+		const u32 save = k1_r32(a);
-+		u32 w;
-+		int lo;
-+
-+		for (u32 c = 0; c <= mask; c++) {
-+			k1_rmw32(a, ~mask, c);
-+			if (tx) {
-+				k1_eye_fill(mem, K1_EYE_DMI_W, 7);
-+				k1_eye_fill(mem, K1_EYE_DMI_W, 0);
-+			}
-+			pass[c] = !k1_eye_bad(mem, K1_EYE_DMI_W, 0);
-+		}
-+		w = k1_eye_window(pass, mask + 1, &lo);
-+		k1_w32(a, save);
-+		if (w)
-+			k1_rmw32(a, ~mask, (u32)lo + w / 2);
-+		k1_log(env, "indep: fp%u cs%u %s b%u dmi was %u window %d+%u\n",
-+		       fp, cs, tx ? "tx" : "rx", b, save & mask, lo, w);
-+	}
-+}
-+
  static u32 k1_eye_train_rank(u32 *mem,
- 			     const struct k1_ddrt_env *env, uintptr_t ddr,
- 				  u32 fp, u32 cs)
-@@ -392,9 +442,13 @@ static u32 k1_eye_train_rank(u32 *mem,
- 	for (u32 b = 0; b < K1_N_BYTES; b++)
- 		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "rx", K1_BYTE_RX_DQ,
- 				  K1_RX_DLY_MASK, 32, K1_EYE_RX_W, false);
-+	if (k1_tuned() && k1_tune.dmi)
-+		k1_eye_train_dmi(mem, env, ddr, fp, cs, false);
- 	for (u32 b = 0; b < K1_N_BYTES; b++)
- 		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "tx", K1_BYTE_TX_DQ,
- 				  K1_TX_DLY_MASK, 48, K1_EYE_TX_W, true);
-+	if (k1_tuned() && k1_tune.dmi)
-+		k1_eye_train_dmi(mem, env, ddr, fp, cs, true);
- 	for (u32 s = 1; s <= 3; s++) {
- 		k1_eye_fill(mem, K1_EYE_VFY_W, s);
- 		bad += k1_eye_bad(mem, K1_EYE_VFY_W, s);
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
 index 28b1b479e9..8108394c9d 100644
 --- a/drivers/ram/spacemit/k1_ddr_init.c
@@ -546,7 +532,7 @@ index 28b1b479e9..8108394c9d 100644
  			if (off == K1_MC_FREQ)
  				v &= ~K1_FREQ_SEL_MASK;
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
-index 261d4a4e81..b714994368 100644
+index 9f5f28cd31..db3c0239f9 100644
 --- a/drivers/ram/spacemit/k1_ddr_spl.c
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
 @@ -10,14 +10,29 @@
@@ -590,7 +576,7 @@ index 261d4a4e81..b714994368 100644
  	if (o->mr0 & K1_MR0_X8_LAT)
  		cl += 2;
 +	/* not all the values of the configuration have a fixed difference */
-+	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) && k1_tune.rate)
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE) && k1_tune.rate)
 +		cl = k1_tune.cl;
  	log_info("k1-ddr: timings: CL%u WL%u tRCD%u tRP%u tRAS%u tRC%u (clocks at %u MHz)\n",
  		 cl, (lat >> 8) & 0xff, (ras >> 8) & 0xff, rp & 0xff,
@@ -604,13 +590,21 @@ index 261d4a4e81..b714994368 100644
  	u32 rate = 1066;
  
  	if (!want)
-@@ -161,6 +179,60 @@ static u32 k1_spl_rate(u32 eeprom_rate)
+@@ -155,12 +173,67 @@ static u32 k1_spl_rate(u32 eeprom_rate)
+ 			break;
+ 		}
+ 	}
+-	if (rate != want)
++	/* with an override, this rate was tried and has failed */
++	if (rate != want && !IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE))
+ 		log_warning("k1-ddr: %u MT/s is not supported, using %u MT/s\n",
+ 			    want, rate);
  	return rate;
  }
  
 +/* train with the values of the configuration, once */
 +static int k1_spl_override(struct k1_spl_obs *o, struct k1_ddr_boot_cfg *cfg,
-+			   struct k1_ddr_boot_report *rep, u32 eeprom_rate)
++			   struct k1_ddr_boot_report *rep)
 +{
 +#define K1_SET(name)	{ K1_TUNE_##name, K1_OVERRIDE(name) }
 +	static const struct {
@@ -626,8 +620,7 @@ index 261d4a4e81..b714994368 100644
 +	};
 +	const bool volt = K1_OVERRIDE(VDD) || K1_OVERRIDE(VDD2) ||
 +			  K1_OVERRIDE(VDD1);
-+	const u32 rate = K1_OVERRIDE(RATE) ? K1_OVERRIDE(RATE) :
-+			 eeprom_rate ? eeprom_rate : 2666;
++	const u32 rate = K1_OVERRIDE(RATE);
 +	const struct k1_ddr_hw hw = k1_ddr_hw_init(cfg, o->env);
 +	struct k1_ddr_boot_cfg run = *cfg;
 +	int rc = 0;
@@ -654,7 +647,8 @@ index 261d4a4e81..b714994368 100644
 +	}
 +
 +	log_warning("k1-ddr: training at %u MT/s (fp%u) failed! (%s, rc=%d) Retrying with the values of the driver\n",
-+		    rate, K1_OVERRIDE(FP), k1_ddr_step_name(rep->fail_step), rc);
++		    rate, K1_OVERRIDE(FP), rep->rc ?
++		    k1_ddr_step_name(rep->fail_step) : "final check", rc);
 +	if (volt && k1_ddr_tune_volt_normal())
 +		log_warning("k1-ddr: the voltages are not the normal ones\n");
 +	k1_ddr_tune_reset(cfg->type);
@@ -665,18 +659,18 @@ index 261d4a4e81..b714994368 100644
  int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
  {
  	const enum k1_ddr_type type =
-@@ -190,6 +262,10 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+@@ -190,6 +263,10 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
  	};
  	int rc;
  
-+	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) &&
-+	    !k1_spl_override(&obs, &cfg, &rep, data_rate))
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE) &&
++	    !k1_spl_override(&obs, &cfg, &rep))
 +		goto done;
 +
  	data_rate = k1_spl_rate(data_rate);
  	obs.data_rate = data_rate;
  	obs.asked_rate = data_rate;
-@@ -209,6 +285,7 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+@@ -209,6 +286,7 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
  		return rc;
  	}
  
@@ -686,10 +680,10 @@ index 261d4a4e81..b714994368 100644
  	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS))
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.c b/drivers/ram/spacemit/k1_ddr_tune.c
 new file mode 100644
-index 0000000000..937880f65c
+index 0000000000..72ef5a0ec3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tune.c
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,566 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -701,6 +695,7 @@ index 0000000000..937880f65c
 +#include <linux/bitops.h>
 +#include <linux/delay.h>
 +#include <linux/kernel.h>
++#include <linux/sizes.h>
 +#include <power/pmic.h>
 +#include <power/spacemit_p1.h>
 +#include "k1_ddr_eye.h"
@@ -1004,7 +999,12 @@ index 0000000000..937880f65c
 +void k1_ddr_tune_reset(enum k1_ddr_type type)
 +{
 +	k1_tune = (struct k1_ddr_tune){
-+		.dmi = true,
++		.centering = {
++			IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE),
++			IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_DMI),
++			IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_RXVREF),
++			IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_TXVREF),
++		},
 +		.fp = 2,
 +		.gate = 5,
 +		.rx_vref = K1_TUNE_VREF_AUTO,
@@ -1087,8 +1087,11 @@ index 0000000000..937880f65c
 +	case K1_TUNE_RXPUCAL:
 +		io->rx_pu_cal = v;
 +		break;
-+	case K1_TUNE_DMI:
-+		k1_tune.dmi = v;
++	case K1_TUNE_CENEYE:
++	case K1_TUNE_CENDMI:
++	case K1_TUNE_CENRXV:
++	case K1_TUNE_CENTXV:
++		k1_tune.centering[id - K1_TUNE_CENEYE] = v;
 +		break;
 +	case K1_TUNE_MEM:
 +		k1_tune.mem_mib = v;
@@ -1177,38 +1180,43 @@ index 0000000000..937880f65c
 +	return (a * 0x9e3779b97f4a7c15ULL) ^ inv;
 +}
 +
++/* write or check 1 MiB; wrong 64-bit words */
++static u32 k1_tune_mem_mib(uintptr_t base, u64 inv, bool check)
++{
++	const uintptr_t end = base + SZ_1M;
++	u32 bad = 0;
++
++	for (uintptr_t a = base; a < end; a += 8) {
++		if (check)
++			bad += readq_relaxed((void *)a) !=
++			       k1_tune_pattern(a, inv);
++		else
++			writeq_relaxed(k1_tune_pattern(a, inv), (void *)a);
++	}
++	return bad;
++}
++
 +/* wrong 64-bit words */
 +static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
 +{
 +	/* a rank may have the hole of the CPU map in the middle */
 +	const u32 mib = min((u32)k1_tune.mem_mib, size_mb / cfg->cs_num / 4);
-+	const u32 n = mib << 17;
 +	uintptr_t base[2];
 +	u32 bad = 0;
 +
 +	base[0] = k1_eye_cs1_cpu(0, 0);
 +	base[1] = k1_eye_cs1_cpu(k1_r32(cfg->ddr + K1_MC_CS1_HI),
 +				 k1_r32(cfg->ddr + K1_MC_CS1_MAP));
-+	for (u32 pass = 0; pass < 2; pass++) {
-+		const u64 inv = pass ? ~0ULL : 0;
++	/* a pattern, then its inverse, each written in all the ranks first */
++	for (u32 pass = 0; pass < 4; pass++) {
++		const u64 inv = pass & 2 ? ~0ULL : 0;
 +
-+		for (u32 cs = 0; cs < cfg->cs_num; cs++) {
-+			for (u32 i = 0; i < n; i++) {
-+				const uintptr_t a = base[cs] + i * 8UL;
-+
-+				writeq_relaxed(k1_tune_pattern(a, inv),
-+					       (void *)a);
-+			}
-+		}
++		for (u32 cs = 0; cs < cfg->cs_num; cs++)
++			for (u32 i = 0; i < mib; i++)
++				bad += k1_tune_mem_mib(base[cs] +
++						       i * (uintptr_t)SZ_1M,
++						       inv, pass & 1);
 +		k1_io_fence();
-+		for (u32 cs = 0; cs < cfg->cs_num; cs++) {
-+			for (u32 i = 0; i < n; i++) {
-+				const uintptr_t a = base[cs] + i * 8UL;
-+
-+				bad += readq_relaxed((void *)a) !=
-+				       k1_tune_pattern(a, inv);
-+			}
-+		}
 +	}
 +	printf("k1-ddr: memory: %u MiB in each rank, %u wrong words\n", mib, bad);
 +	return bad;
@@ -1226,8 +1234,9 @@ index 0000000000..937880f65c
 +		run.data_rate = K1_TUNE_BASE_RATE;
 +	k1_tune.rx_window = 32;
 +	k1_tune.active = tuned;
++	k1_tune.training = true;
 +	rc = k1_ddr_boot(&run, env, rep);
-+	if (!rc) {
++	if (!rc && k1_centering(K1_TUNE_CENEYE, true)) {
 +		rc = k1_ddr_eye_measure(cfg->ddr, cfg->cs_num, rep->final_pp,
 +					env);
 +		/* the check of MR14 undoes it */
@@ -1236,16 +1245,17 @@ index 0000000000..937880f65c
 +			printf("k1-ddr: eye centering failed (%d)\n", rc);
 +	}
 +	k1_tune.active = false;
++	k1_tune.training = false;
 +	if (!rc && k1_tune_mem(cfg, rep->size_mb))
 +		rc = K1_DDRT_EIO;
 +	return rc;
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
 new file mode 100644
-index 0000000000..80a16813e6
+index 0000000000..d8a3d46cd3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tune.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,139 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1262,6 +1272,7 @@ index 0000000000..80a16813e6
 +#define K1_TUNE_BASE_RATE	2400	/* until the change to the tuned point */
 +#define K1_TUNE_N_FIELD		24
 +#define K1_TUNE_N_RAIL		3
++#define K1_TUNE_N_CENTERING	4
 +#define K1_TUNE_VREF_AUTO	0xff
 +
 +enum k1_tune_id {
@@ -1290,7 +1301,10 @@ index 0000000000..80a16813e6
 +	K1_TUNE_TXFIX,
 +	K1_TUNE_FP,
 +	K1_TUNE_RXPUCAL,
-+	K1_TUNE_DMI,
++	K1_TUNE_CENEYE,		/* the order of k1_ddr_tune.centering */
++	K1_TUNE_CENDMI,
++	K1_TUNE_CENRXV,
++	K1_TUNE_CENTXV,
 +	K1_TUNE_MEM,
 +	K1_TUNE_N_ID,
 +};
@@ -1303,7 +1317,8 @@ index 0000000000..80a16813e6
 +
 +struct k1_ddr_tune {
 +	bool active;
-+	bool dmi;		/* centre the DMI delays too */
++	bool training;		/* k1_ddr_tune_train() is running */
++	bool centering[K1_TUNE_N_CENTERING];
 +	u8 fp;			/* frequency point trained at rate */
 +	u8 cl;			/* CL of a x8 part */
 +	u8 rl;			/* the one of a x16 part with the same MR2 */
@@ -1328,6 +1343,17 @@ index 0000000000..80a16813e6
 +static inline bool k1_tuned(void)
 +{
 +	return IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) && k1_tune.active;
++}
++
++/*
++ * One of the K1_TUNE_CEN*: config is its option, for the usual training. The
++ * training of the shell can change it, with the table of the driver too.
++ */
++static inline bool k1_centering(enum k1_tune_id id, bool config)
++{
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) && k1_tune.training)
++		return k1_tune.centering[id - K1_TUNE_CENEYE];
++	return config;
 +}
 +
 +/* Hooks of the driver, only for k1_tuned(). */
@@ -1360,7 +1386,7 @@ index 0000000000..80a16813e6
 +__must_check int k1_ddr_tune_volt_normal(void);
 +
 +/*
-+ * Training, eye centering and memory check at cfg->data_rate, or with k1_tune
++ * Training, the centering asked for and memory check at cfg->data_rate, or with k1_tune
 + * and its data rate if tuned. The voltages are not touched. The controller
 + * must be in reset if it was in use.
 + */
@@ -1401,18 +1427,6 @@ index 1ac51701d5..868fa5f088 100644
  	if (res->phy_status) {
  		k1_log(env, "k1-ddrt: PHY training status 0x%x\n",
  		       res->phy_status);
-diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
-index cc5bcf5956..897aea784d 100644
---- a/drivers/ram/spacemit/k1_ddrt_regs.h
-+++ b/drivers/ram/spacemit/k1_ddrt_regs.h
-@@ -74,6 +74,7 @@
- #define K1_BYTE_TX_DM ((u32)(0x20))
- #define K1_BYTE_WL ((u32)(0x24))
- #define K1_BYTE_RX_DQ ((u32)(0x30))
-+#define K1_BYTE_RX_DM ((u32)(0x50))
- #define K1_BYTE_GATE ((u32)(0x70))
- 
- #define K1_PHY_INIT_VAL ((u32)(512))
 -- 
 2.47.3
 

@@ -1,6 +1,6 @@
-From 6fa0fe20aa2113693dc713df0317828e12b8362d Mon Sep 17 00:00:00 2001
+From bae93c638818a85adb8533a454e630ccfe63ed7f Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Mon, 28 Dec 2026 23:48:53 -0300
+Date: Tue, 29 Dec 2026 02:33:02 -0300
 Subject: [RFC PATCH v2 5/5] ram: spacemit: k1: add a DDR shell to SPL
 
 Finding the values of a new board or DRAM part, or its limits, takes many
@@ -16,28 +16,38 @@ before, byte by byte. CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_* and
 _MAX_* limit what each parameter accepts. The highest core voltage is by
 default the limit of the SoC, 1050 mV.
 
+"info" shows the temperatures, the Vref and the window of each data line
+of the last training, and "stress" loads the DRAM through the caches,
+with up to 8 cores, and tells where the errors are. "cpu" and "cci" set
+the clocks of the CPU and of the interconnect, for a higher load.
+
 As trials often hang the bus, a watchdog can be set to run during each
 command.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- doc/board/spacemit/k1-spl.rst       |  48 ++++
- drivers/ram/spacemit/Kconfig        | 356 ++++++++++++++++++++++++-
+ doc/board/spacemit/k1-spl.rst       |  85 +++
+ drivers/ram/spacemit/Kconfig        | 392 ++++++++++++-
  drivers/ram/spacemit/Makefile       |   5 +
- drivers/ram/spacemit/k1_ddr_shell.c | 395 ++++++++++++++++++++++++++++
- drivers/ram/spacemit/k1_ddr_shell.h |  17 ++
+ drivers/ram/spacemit/k1_ddr_diag.c  | 879 ++++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_diag.h  |  71 +++
+ drivers/ram/spacemit/k1_ddr_eye.c   |   5 +
+ drivers/ram/spacemit/k1_ddr_shell.c | 579 ++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_shell.h |  17 +
  drivers/ram/spacemit/k1_ddr_spl.c   |   6 +
- drivers/ram/spacemit/k1_ddr_tune.c  |  10 +
- drivers/ram/spacemit/k1_ddr_tune.h  |   6 +-
- 8 files changed, 840 insertions(+), 3 deletions(-)
+ drivers/ram/spacemit/k1_ddr_tune.c  |  11 +
+ drivers/ram/spacemit/k1_ddr_tune.h  |   9 +-
+ 11 files changed, 2056 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/ram/spacemit/k1_ddr_diag.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_diag.h
  create mode 100644 drivers/ram/spacemit/k1_ddr_shell.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_shell.h
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index c56c092f80..4352f16386 100644
+index a652f8bc89..4d00610c82 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
-@@ -277,6 +277,54 @@ voltages and trains again with the values of the driver.
+@@ -287,6 +287,91 @@ normal voltages and trains again with the values of the driver.
     more than 1050 mV is above the limit of the SoC. Linux may lower this
     supply again when it changes the CPU frequency.
  
@@ -67,7 +77,18 @@ index c56c092f80..4352f16386 100644
 +==========================  =================================================
 +``train rate=N [NAME=N]``   set the voltages given, train and check the memory
 +``volt [vdd=] [vdd2=]``     set or show the supply voltages, ``vdd1=`` too
-+``native RATE``             train with the table of the driver
++``native RATE [NAME=N]``    train with the table of the driver; only the
++                            centering can be changed
++``info``                    temperatures of the SoC and of the DRAM, Vref, and
++                            the window of each data line
++``stress [SECONDS]``        write and check 16 MiB of each rank through the
++                            caches, 10 s by default; a key stops it. With
++                            ``core=N``, N cores do it at the same time, each
++                            one in its own 16 MiB of each rank
++``cpu [MHZ]``               set the CPU clock to 614, 819, 1000, 1228 or 1600, or
++                            measure it; SPL runs at 307
++``cci [MHZ]``               set or show the clock of the CCI-550, between the
++                            CPU and the DRAM: 491 (normal), 614, 819 or 1000
 +``read OFFSET``             print a memory controller register
 +``wdt SECONDS``             reset the board if a command hangs for this long
 +``continue [SECONDS]``      continue the boot with the last training, if it
@@ -81,9 +102,35 @@ index c56c092f80..4352f16386 100644
 +and ``mem=``, the MiB to check in each rank. ``3a0[15:8]=N`` sets a field of a
 +controller register. Values that work can be made permanent with those options.
 +
++``ceneye=``, ``cendmi=``, ``cenrxv=`` and ``centxv=`` turn the centering of the
++eye, the DMI lines, the read Vref and the write Vref off (0) or on (1) for one
++training. Without them it is the one of the ``CENTERING`` options.
++``ceneye=0`` turns off all four.
++
 +``CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_*`` and ``..._LIMIT_MAX_*`` limit
 +what the shell accepts for each parameter, but not the register fields. By
-+default ``vdd`` stops at 1050 mV, the limit of the SoC.
++default ``vdd`` stops at 1050 mV, the limit of the SoC, and ``cci`` at
++819 MHz. The names of the clocks are ``CPU`` and ``CCI``.
++
++In ``info``, the narrowest line limits the data rate. The refresh code (MR4) is
++the temperature range of the DRAM: 3 at 85 C, less when cooler. The temperatures
++in degrees are of the SoC only. The count of the DQS oscillator grows with
++``vdd2``.
++
++``stress`` loads the DRAM much more than the check of ``train``. It tells in
++which rank and byte the errors are, and how many words had the data of 16 bytes
++before or after, which is not an error of a data line. After errors
++``continue`` asks before it boots with that training. A limit was only found
++with the SoC hot, after some minutes at high clocks: ``volt vdd=1050``,
++``cpu 1600``, ``cci 819``, then ``stress 180 core=8``. It does not replace a
++memory test in the operating system.
++
++Higher clocks need a higher core voltage first: ``volt vdd=950``, ``vdd=1050``
++for the CPU at 1600 MHz and the CCI at 819 MHz. The CCI at 1000 MHz needs
++``vdd=1130``, above the limit of the SoC, and hung in every ``stress core=8``, so
++both limits have to be raised for it.
++While they are set a lower voltage is refused. ``continue`` and ``quit`` go on
++with 614 and 491 MHz. The other cores of ``stress`` are off again at the end.
 +
 +A failed trial often hangs the bus. ``wdt 20`` before the first one makes the
 +board start again by itself. The voltages survive that reset, so the shell sets
@@ -93,10 +140,10 @@ index c56c092f80..4352f16386 100644
  ~~~~~~~~~~~
  
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
-index 3635b87bab..e52f361a73 100644
+index 01631a6347..9cc5101ebe 100644
 --- a/drivers/ram/spacemit/Kconfig
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -252,6 +252,360 @@ config SPL_SPACEMIT_K1_DDR_OVERRIDE
+@@ -302,6 +302,396 @@ config SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE
  		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD2 != 0 || \
  		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD1 != 0
  
@@ -115,7 +162,7 @@ index 3635b87bab..e52f361a73 100644
 +	  is stored.
 +
 +	  The shell accepts settings at which the memory corrupts data. It
-+	  makes SPL about 10 KiB larger.
++	  makes SPL about 18 KiB larger.
 +
 +	  With 0 there is no shell, and SPL is the same as without this
 +	  option. If unsure, use 0.
@@ -449,6 +496,42 @@ index 3635b87bab..e52f361a73 100644
 +	help
 +	  The shell refuses a higher txfix= than this.
 +
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CPU
++	int "CPU clock, lowest (MHz)"
++	range 614 1600
++	default 614
++	help
++	  The shell refuses a lower clock in the command "cpu" than this. The
++	  clocks are 614, 819, 1000, 1228 and 1600. The boot goes on at 614 in
++	  any case.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CPU
++	int "CPU clock, highest (MHz)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CPU 1600
++	default 1600
++	help
++	  The shell refuses a higher clock in the command "cpu" than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CCI
++	int "Clock between CPU and DRAM, lowest (MHz)"
++	range 491 1000
++	default 491
++	help
++	  The shell refuses a lower clock in the command "cci" than this. The
++	  clocks are 491, 614, 819 and 1000. The boot goes on at 491 in any
++	  case.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CCI
++	int "Clock between CPU and DRAM, highest (MHz)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CCI 1000
++	default 819
++	help
++	  The shell refuses a higher clock in the command "cci" than this.
++
++	  1000 needs a core supply above the limit of the SoC, see
++	  SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_VDD, and hung in every stress
++	  with 8 cores.
++
 +endmenu
 +
 +endif
@@ -457,9 +540,9 @@ index 3635b87bab..e52f361a73 100644
  	def_bool y
 -	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE
 +	depends on SPL_SPACEMIT_K1_DDR
-+	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE || SPL_SPACEMIT_K1_DDR_SHELL != 0
++	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE || SPL_SPACEMIT_K1_DDR_SHELL != 0
 diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
-index 191a017f11..58ce7cd0cc 100644
+index 191a017f11..7281b8e20f 100644
 --- a/drivers/ram/spacemit/Makefile
 +++ b/drivers/ram/spacemit/Makefile
 @@ -9,3 +9,8 @@ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
@@ -469,14 +552,1006 @@ index 191a017f11..58ce7cd0cc 100644
 +
 +# the wait in seconds, 0 for no shell
 +ifneq ($(filter-out 0,$(CONFIG_SPL_SPACEMIT_K1_DDR_SHELL)),)
-+obj-y += k1_ddr_shell.o
++obj-y += k1_ddr_diag.o k1_ddr_shell.o
 +endif
+diff --git a/drivers/ram/spacemit/k1_ddr_diag.c b/drivers/ram/spacemit/k1_ddr_diag.c
+new file mode 100644
+index 0000000000..e084e09657
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_diag.c
+@@ -0,0 +1,879 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Copyright (C) 2026 Thalles Campagnani */
++/*
++ * Commands of the DDR shell to look at a training and to load the DRAM.
++ */
++#include <console.h>
++#include <stdio.h>
++#include <time.h>
++#include <asm/csr.h>
++#include <asm/insn-def.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/build_bug.h>
++#include <linux/compiler.h>
++#include <linux/kernel.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++#include <linux/stringify.h>
++#include "k1_ddr_diag.h"
++#include "k1_ddr_eye.h"
++#include "k1_ddr_init.h"
++#include "k1_ddrt_io.h"
++#include "k1_ddrt_regs.h"
++
++#define K1_APBC_TSEN		0xd401506cUL
++#define K1_APBC_TSEN_CLK	(BIT(1) | BIT(0))
++#define K1_APBC_TSEN_RST	BIT(2)
++#define K1_TSEN_BASE		0xd4018000UL
++#define K1_TSEN_CTRL		0x00
++#define K1_TSEN_CTRL_KEEP	((u32)~(GENMASK(21, 18) | GENMASK(11, 8)))
++#define K1_TSEN_CTRL_AUTO	(BIT(23) | BIT(7) | BIT(3) | BIT(0))
++#define K1_TSEN_EN		0x08
++#define K1_TSEN_TIME		0x0c
++#define K1_TSEN_TIME_KEEP	((u32)~GENMASK(23, 0))
++#define K1_TSEN_TIME_VAL	(GENMASK(21, 20) | GENMASK(7, 0))
++#define K1_TSEN_INT_EN		0x14	/* 1 masks */
++#define K1_TSEN_DATA		0x20	/* two sensors in each word */
++#define K1_TSEN_OFFSET		278
++#define K1_TSEN_WAIT_MS		20
++
++/* start of the DQS oscillator of the DRAM; the count is in MR18 and MR19 */
++#define K1_MISC_OSC		0x10200000
++#define K1_OSC_WAIT_US		20
++#define K1_OSC_TRIES		256	/* it does not always run to the end */
++
++/* CPU clock: a selector of PLL outputs, applied by the change request bit */
++#define K1_APBS_BASE		0xd4090000UL
++#define K1_APBS_PLL1		0x100
++#define K1_APBS_PLL2		0x118
++#define K1_APBS_PLL3		0x124
++#define K1_PLL_SWCR1		0x0
++#define K1_PLL_SWCR2		0x4	/* gates of the outputs */
++#define K1_PLL_SWCR3		0x8
++#define K1_PLL_SWCR3_EN		((u32)BIT(31))
++#define K1_PLL_LOCK_US		3000
++#define K1_MPMU_POSR		0xd4050010UL
++#define K1_MPMU_ACGR		0xd4051024UL
++#define K1_APMU_BASE		0xd4282800UL
++#define K1_APMU_CCI		0xd4282b00UL
++#define K1_CCI_SEL		GENMASK(1, 0)
++#define K1_CCI_DIV		GENMASK(10, 8)
++#define K1_APMU_CPU_C0		0xd4282b8cUL
++#define K1_APMU_CPU_C1		0xd4282b90UL
++#define K1_PLL2_D3_MHZ		1000
++#define K1_CPU_SEL		(BIT(13) | GENMASK(2, 0))
++#define K1_CPU_DIV		(GENMASK(11, 9) | GENMASK(8, 6))
++#define K1_CPU_DIV_2		(BIT(9) | BIT(6))	/* TCM and bus */
++#define K1_CPU_REQ		BIT(12)
++#define K1_CPU_REQ_US		1000
++
++#define K1_MAX_DIES		8
++#define K1_NO_WINDOW		0xff
++
++#define K1_CSR_CACHE		0x7c0
++#define K1_CACHE_ON		(BIT(4) | BIT(1) | BIT(0))	/* BP, I, D */
++#define K1_CACHE_PREFETCH	BIT(5)
++#define K1_CSR_SNOOP		0x7f0
++#define K1_SRAM_START		0xc0800000UL
++#define K1_SRAM_END		0xc0840000UL
++#define K1_LINE			64UL
++
++/* reset vector, wake-up and power-down of the cores */
++#define K1_APMU_RVBADDR_C0	0xd4282db0UL
++#define K1_APMU_RVBADDR_C1	0xd4282eb0UL
++#define K1_APMU_WAKEUP_0	0xd428292cUL	/* written by core 0 */
++#define K1_IDLE_PWRDOWN		0x1b	/* power off in wfi */
++#define K1_CSR_MRAOP		0x7c2
++#define K1_MRAOP_FLUSH		3
++
++#define K1_STRESS_SIZE		((uintptr_t)SZ_16M)	/* over the L2 cache */
++#define K1_STRESS_MARGIN	((uintptr_t)SZ_64K)	/* for the prefetch */
++#define K1_STRESS_PAGE		((uintptr_t)SZ_4K)
++#define K1_STRESS_PAGES		(K1_STRESS_SIZE / K1_STRESS_PAGE)
++#define K1_STRESS_STRIDE	((uintptr_t)SZ_64M)	/* between two cores */
++#define K1_STRESS_STACK		512
++#define K1_STRESS_START_US	20000
++#define K1_STRESS_STOP_US	5000000
++#define K1_STRESS_MUL		0x9e3779b97f4a7c15ULL
++
++/* the shell runs before .bss is cleared */
++static u8 k1_window[2][K1_MAX_CS][K1_N_BYTES][K1_N_LANES + 1] __section(".data");
++
++void k1_ddr_diag_clear(void)
++{
++	memset(k1_window, K1_NO_WINDOW, sizeof(k1_window));
++}
++
++void k1_ddr_diag_window(bool tx, u32 cs, u32 b, u32 lane, u32 width)
++{
++	k1_window[tx][cs][b][lane] = width;
++}
++
++static void k1_diag_soc_temp(void)
++{
++	static const char * const name[] = {
++		"soc", "package", "gpu", "cluster0", "cluster1"
++	};
++	const u32 clk = k1_r32(K1_APBC_TSEN);
++
++	k1_w32(K1_APBC_TSEN, (clk | K1_APBC_TSEN_CLK) & ~K1_APBC_TSEN_RST);
++	k1_w32(K1_TSEN_BASE + K1_TSEN_INT_EN, ~0u);
++	k1_rmw32(K1_TSEN_BASE + K1_TSEN_TIME, K1_TSEN_TIME_KEEP,
++		 K1_TSEN_TIME_VAL);
++	k1_rmw32(K1_TSEN_BASE + K1_TSEN_CTRL, K1_TSEN_CTRL_KEEP,
++		 K1_TSEN_CTRL_AUTO);
++	k1_rmw32(K1_TSEN_BASE + K1_TSEN_EN, ~0u,
++		 GENMASK(ARRAY_SIZE(name) - 1, 0));
++	mdelay(K1_TSEN_WAIT_MS);
++
++	puts("SoC temperature, C:");
++	for (u32 i = 0; i < ARRAY_SIZE(name); i++) {
++		const u32 v = k1_r32(K1_TSEN_BASE + K1_TSEN_DATA + i / 2 * 4);
++
++		printf(" %s %d", name[i],
++		       (int)(v >> (i % 2 * 16) & 0xffff) - K1_TSEN_OFFSET);
++	}
++	putc('\n');
++	k1_w32(K1_APBC_TSEN, clk);
++}
++
++/* one mode register of every die; 0 if they do not answer */
++static u32 k1_diag_mr(const struct k1_ddrt_cfg *mc,
++		      const struct k1_ddrt_env *env, bool x8, u32 mr,
++		      u8 val[K1_MAX_DIES])
++{
++	u32 n = 0;
++
++	for (u32 cs = 0; cs < mc->cs_num; cs++) {
++		for (u32 ch = 0; ch < 2; ch++) {
++			if (k1_ddrt_mr_read(mc, env, cs, ch, mr, &val[n]))
++				return 0;
++			n++;
++			/* the other x8 die of the channel */
++			if (x8)
++				val[n++] = k1_r32(mc->ddr + K1_MC_MR_DATA) >> 8;
++		}
++	}
++	return n;
++}
++
++static void k1_diag_dram(const struct k1_ddrt_cfg *mc,
++			 const struct k1_ddrt_env *env, bool x8)
++{
++	const u32 start = K1_MISC_OSC |
++			  k1_cs_sel(mc->cs_num) << K1_CS_SEL_SHIFT;
++	u16 osc[K1_MAX_DIES] = {};
++	u8 lo[K1_MAX_DIES], hi[K1_MAX_DIES];
++	u32 n;
++
++	puts("DRAM, for each die:\n  refresh code (MR4), 3 at 85 C, less if cooler:");
++	n = k1_diag_mr(mc, env, x8, 4, lo);
++	for (u32 i = 0; i < n; i++)
++		printf(" %u", lo[i] & 7);
++	puts("\n  ZQ self-test (MR0), 3 if good:");
++	n = k1_diag_mr(mc, env, x8, 0, lo);
++	for (u32 i = 0; i < n; i++)
++		printf(" %u", lo[i] >> 3 & 3);
++
++	puts("\n  DQS oscillator, highest count:");
++	for (u32 t = 0; t < K1_OSC_TRIES; t++) {
++		k1_w32(mc->ddr + K1_MC_MISC, start);
++		udelay(K1_OSC_WAIT_US);
++		n = k1_diag_mr(mc, env, x8, 18, lo);
++		if (!n || !k1_diag_mr(mc, env, x8, 19, hi))
++			break;
++		for (u32 i = 0; i < n; i++)
++			osc[i] = max_t(u32, osc[i], hi[i] << 8 | lo[i]);
++	}
++	for (u32 i = 0; i < n; i++)
++		printf(" %u", osc[i]);
++	putc('\n');
++}
++
++static void k1_diag_windows(bool tx, u32 cs_num)
++{
++	printf("%s window, delay steps, DQ0 to DQ7 and DMI:\n",
++	       tx ? "write" : "read");
++	for (u32 cs = 0; cs < cs_num; cs++) {
++		for (u32 b = 0; b < K1_N_BYTES; b++) {
++			printf("  rank %u byte %u:", cs, b);
++			for (u32 l = 0; l <= K1_DIAG_DMI; l++) {
++				const u8 w = k1_window[tx][cs][b][l];
++
++				if (w == K1_NO_WINDOW)
++					puts("  -");
++				else
++					printf(" %2u", w);
++			}
++			putc('\n');
++		}
++	}
++}
++
++void k1_ddr_diag_info(const struct k1_ddr_boot_cfg *cfg,
++		      const struct k1_ddrt_env *env,
++		      const struct k1_ddr_boot_report *rep)
++{
++	const struct k1_ddrt_cfg mc = { .ddr = cfg->ddr, .cs_num = cfg->cs_num };
++	const struct k1_ddr_hw hw = k1_ddr_hw_init(cfg, env);
++	const uintptr_t slice = cfg->ddr + K1_PHY_OFF +
++				((uintptr_t)rep->final_pp << K1_PHY_SLICE_SHIFT);
++
++	k1_diag_soc_temp();
++	k1_diag_dram(&mc, env, rep->byte_mode);
++	k1_ddr_mr21_16g(&hw, rep->size_mb);
++
++	printf("Vref: read step %u (bytes 0, 1) and %u (2, 3), write MR14 %u\n",
++	       k1_r32(slice + K1_SLICE_VREF0) >> 28,
++	       k1_r32(slice + K1_SLICE_VREF1) >> 28,
++	       k1_r32(cfg->ddr + K1_MC_TXVREF) >> K1_TXVREF_SHIFT &
++	       K1_TXVREF_FIELD);
++	puts("read gate, bytes 0 to 3 of each rank:");
++	for (u32 cs = 0; cs < cfg->cs_num; cs++)
++		for (u32 b = 0; b < K1_N_BYTES; b++)
++			printf(" %u", k1_r32(slice + K1_BYTE_OFF[b] +
++					     ((uintptr_t)cs << K1_PHY_CS_SHIFT) +
++					     K1_BYTE_GATE) >> 8 & 0xff);
++	putc('\n');
++	k1_diag_windows(false, cfg->cs_num);
++	k1_diag_windows(true, cfg->cs_num);
++}
++
++static const struct k1_cpu_clk {
++	u16 mhz;
++	u16 vdd_mv;		/* of the operating points of Linux */
++	u8 sel;
++	u8 gate;		/* bit of the PLL output in SWCR2 */
++	u16 pll;
++	u32 acgr;		/* gate after the one of PLL1 */
++	u32 lock;		/* 0 for PLL1, which always runs */
++	u32 swcr1;
++	u32 swcr3;
++} k1_cpu_clks[] = {
++	{ K1_CPU_MHZ_NORMAL, 0, 0, 3, K1_APBS_PLL1, BIT(15) },
++	{ 819, 950, 1, 2, K1_APBS_PLL1, BIT(14) },
++	/* PLL2 at 3000 MHz, PLL3 at 3200 MHz */
++	{ K1_PLL2_D3_MHZ, 950, 6, 2, K1_APBS_PLL2, 0, BIT(28), 0x0050dd66, 0x3fe00000 },
++	{ 1228, 950, 4, 1, K1_APBS_PLL1, BIT(16) },
++	{ 1600, 1050, 7, 1, K1_APBS_PLL3, 0, BIT(29), 0x0050dd67, 0x43eaaaab },
++};
++
++static const struct k1_cpu_clk *k1_cpu_find(u32 mhz)
++{
++	for (u32 i = 0; i < ARRAY_SIZE(k1_cpu_clks); i++)
++		if (k1_cpu_clks[i].mhz == mhz)
++			return &k1_cpu_clks[i];
++	return NULL;
++}
++
++u32 k1_ddr_cpu_vdd(u32 mhz)
++{
++	const struct k1_cpu_clk *c = k1_cpu_find(mhz);
++
++	return c ? c->vdd_mv : 0;
++}
++
++u32 k1_ddr_cpu_mhz(void)
++{
++	const u32 sel = k1_r32(K1_APMU_CPU_C0) & K1_CPU_SEL;
++
++	for (u32 i = 0; i < ARRAY_SIZE(k1_cpu_clks); i++)
++		if (k1_cpu_clks[i].sel == sel)
++			return k1_cpu_clks[i].mhz;
++	return 0;
++}
++
++static int k1_cpu_wait(uintptr_t reg, u32 mask, u32 val, u32 us)
++{
++	const u64 t0 = timer_get_us();
++
++	while ((k1_r32(reg) & mask) != val)
++		if (timer_get_us() - t0 > us)
++			return -ETIMEDOUT;
++	return 0;
++}
++
++/* a PLL that already runs must have the expected rate, others may use it */
++static int k1_cpu_pll_on(const struct k1_cpu_clk *c)
++{
++	const uintptr_t pll = K1_APBS_BASE + c->pll;
++	const u32 now = k1_r32(pll + K1_PLL_SWCR3);
++
++	if (now & K1_PLL_SWCR3_EN) {
++		if ((now & ~K1_PLL_SWCR3_EN) != c->swcr3)
++			return -EBUSY;
++	} else {
++		k1_w32(pll + K1_PLL_SWCR1, c->swcr1);
++		k1_w32(pll + K1_PLL_SWCR3, c->swcr3);
++		k1_w32(pll + K1_PLL_SWCR3, c->swcr3 | K1_PLL_SWCR3_EN);
++	}
++	return k1_cpu_wait(K1_MPMU_POSR, c->lock, c->lock, K1_PLL_LOCK_US);
++}
++
++static int k1_cpu_source_on(const struct k1_cpu_clk *c)
++{
++	const int ret = c->lock ? k1_cpu_pll_on(c) : 0;
++
++	if (ret)
++		return ret;
++	k1_rmw32(K1_APBS_BASE + c->pll + K1_PLL_SWCR2, ~0u, BIT(c->gate));
++	k1_rmw32(K1_MPMU_ACGR, ~0u, c->acgr);
++	udelay(10);
++	return 0;
++}
++
++static int k1_cpu_select(uintptr_t reg, u32 sel)
++{
++	u32 v = k1_r32(reg);
++
++	/* the bus and the TCM never at the full clock */
++	if (!(v & GENMASK(8, 6)) || !(v & GENMASK(11, 9)))
++		v = (v & ~(u32)K1_CPU_DIV) | K1_CPU_DIV_2;
++	v = (v & ~(u32)(K1_CPU_SEL | K1_CPU_REQ)) | sel;
++	k1_w32(reg, v);
++	k1_w32(reg, v | K1_CPU_REQ);
++	return k1_cpu_wait(reg, K1_CPU_REQ, 0, K1_CPU_REQ_US);
++}
++
++int k1_ddr_cpu_set(u32 mhz)
++{
++	const struct k1_cpu_clk *c = k1_cpu_find(mhz);
++	int ret;
++
++	if (!c)
++		return -EINVAL;
++	ret = k1_cpu_source_on(c);
++	if (ret)
++		return ret;
++	ret = k1_cpu_select(K1_APMU_CPU_C0, c->sel);
++	return ret ? ret : k1_cpu_select(K1_APMU_CPU_C1, c->sel);
++}
++
++static const struct k1_cci_clk {
++	u16 mhz;
++	u16 vdd_mv;
++	u8 gate;		/* of PLL1 in SWCR2 */
++	u32 acgr;		/* 0 for the clock of PLL2 */
++} k1_cci_clks[] = {		/* by the value of K1_CCI_SEL */
++	/*
++	 * 819 hangs at 950 mV and 1000 at 1100 mV. Above it 1000 still hangs
++	 * with a high load.
++	 */
++	{ K1_CCI_MHZ_NORMAL, 0, 4, BIT(21) },
++	{ 614, 950, 3, BIT(15) },
++	{ 819, 1050, 2, BIT(14) },
++	{ K1_PLL2_D3_MHZ, 1130 },
++};
++
++u32 k1_ddr_cci_vdd(u32 mhz)
++{
++	for (u32 i = 0; i < ARRAY_SIZE(k1_cci_clks); i++)
++		if (k1_cci_clks[i].mhz == mhz)
++			return k1_cci_clks[i].vdd_mv;
++	return 0;
++}
++
++u32 k1_ddr_cci_mhz(void)
++{
++	const u32 sel = k1_r32(K1_APMU_CCI) & K1_CCI_SEL;
++
++	return k1_cci_clks[sel].mhz;
++}
++
++int k1_ddr_cci_set(u32 mhz)
++{
++	u32 sel = 0, v;
++	int ret;
++
++	while (sel < ARRAY_SIZE(k1_cci_clks) && k1_cci_clks[sel].mhz != mhz)
++		sel++;
++	if (sel == ARRAY_SIZE(k1_cci_clks))
++		return -EINVAL;
++	if (k1_cci_clks[sel].acgr) {
++		k1_rmw32(K1_APBS_BASE + K1_APBS_PLL1 + K1_PLL_SWCR2, ~0u,
++			 BIT(k1_cci_clks[sel].gate));
++		k1_rmw32(K1_MPMU_ACGR, ~0u, k1_cci_clks[sel].acgr);
++		udelay(10);
++	} else {
++		ret = k1_cpu_source_on(k1_cpu_find(K1_PLL2_D3_MHZ));
++		if (ret)
++			return ret;
++	}
++
++	v = k1_r32(K1_APMU_CCI);
++	v = (v & ~(u32)(K1_CCI_SEL | K1_CCI_DIV | K1_CPU_REQ)) | sel;
++	k1_w32(K1_APMU_CCI, v);
++	k1_w32(K1_APMU_CCI, v | K1_CPU_REQ);
++	return k1_cpu_wait(K1_APMU_CCI, K1_CPU_REQ, 0, K1_CPU_REQ_US);
++}
++
++u32 k1_ddr_cpu_measure(void)
++{
++	const u64 t0 = timer_get_us();
++	const u64 c0 = csr_read(CSR_CYCLE);
++	u64 t;
++
++	do {
++		t = timer_get_us() - t0;
++	} while (t < 10000);
++	return (csr_read(CSR_CYCLE) - c0) / t;
++}
++
++static void k1_diag_flush(uintptr_t start, uintptr_t end)
++{
++	for (uintptr_t a = start; a < end; a += K1_LINE)
++		asm volatile(INSN_I(OPCODE_MISC_MEM, FUNC3(2), __RD(0),
++				    RS1(%0), SIMM12(2)) : : "r" (a) : "memory");
++}
++
++/*
++ * Caches as they were. The SRAM with the stack is written back last, and
++ * nothing is stored between that and the end of the data cache.
++ */
++static noinline void k1_diag_cache_off(ulong cache, ulong snoop)
++{
++	uintptr_t a = K1_SRAM_START;
++
++	asm volatile("fence\n"
++		     "1:\n"
++		     INSN_I(OPCODE_MISC_MEM, FUNC3(2), __RD(0), RS1(%0),
++			    SIMM12(2)) "\n"
++		     "add %0, %0, %1\n"
++		     "bltu %0, %2, 1b\n"
++		     "fence\n"
++		     "csrw " __stringify(K1_CSR_CACHE) ", %3\n"
++		     "csrw " __stringify(K1_CSR_SNOOP) ", %4\n"
++		     "fence\n"
++		     "fence.i\n"
++		     : "+r" (a)
++		     : "r" (K1_LINE), "r" (K1_SRAM_END), "r" (cache),
++		       "r" (snoop)
++		     : "memory");
++}
++
++/*
++ * Data of a page: 8 words, and what each one grows from a cache line to the
++ * next. Regular data, as addresses or a walking bit, is in it because errors
++ * in Linux were seen with it.
++ */
++struct k1_stress_pat {
++	u64 word[8];
++	u64 step;
++};
++
++#define K1_STRESS_PATS		7
++
++static void k1_stress_pattern(struct k1_stress_pat *t, u32 pass, uintptr_t page)
++{
++	const u32 kind = pass % K1_STRESS_PATS;
++	const u64 add = kind < 2 ? K1_STRESS_MUL : 8;
++	const u64 inv = kind & 1 ? ~0ULL : 0;
++	const u64 start = kind < 2 ? page + pass : page;
++
++	for (u32 i = 0; i < 8; i++) {
++		if (kind < 4)		/* counts, addresses, their inverse */
++			t->word[i] = (start + i * add) ^ inv;
++		else if (kind == 4)
++			t->word[i] = i & 1 ? ~0ULL : 0;
++		else if (kind == 5)
++			t->word[i] = 0x5555555555555555ULL << (i & 1);
++		else
++			t->word[i] = BIT_ULL((pass / K1_STRESS_PATS + i) % 64);
++	}
++	/* ~(x + n) is ~x - n */
++	t->step = kind < 4 ? (8 * add ^ inv) - inv : 0;
++}
++
++static void k1_stress_fill(u64 *p, const struct k1_stress_pat *t)
++{
++	u64 x = 0;
++
++	for (u64 *end = p + K1_STRESS_PAGE / 8; p < end; p += 8) {
++#pragma GCC unroll 8
++		for (u32 i = 0; i < 8; i++)
++			writeq_relaxed(t->word[i] + x, p + i);
++		x += t->step;
++	}
++}
++
++struct k1_stress_bad {
++	u32 words;
++	u32 moved;		/* right data of 16 bytes before or after */
++	u32 inverted;		/* bytes with every bit wrong */
++	u32 rank[K1_MAX_CS];
++	u32 byte[8];		/* wrong ones, by the position in the word */
++};
++
++static void k1_stress_count(u64 diff, u32 cs, struct k1_stress_bad *bad)
++{
++	if (!diff)
++		return;
++	bad->words++;
++	bad->rank[cs]++;
++	for (u32 b = 0; b < 8; b++) {
++		const u8 y = diff >> (b * 8);
++
++		bad->byte[b] += !!y;
++		bad->inverted += y == 0xff;
++	}
++}
++
++static void k1_stress_check(const u64 *p, const struct k1_stress_pat *t, u32 cs,
++			    struct k1_stress_bad *bad)
++{
++	u64 x = 0;
++
++	for (const u64 *end = p + K1_STRESS_PAGE / 8; p < end; p += 8) {
++		u64 diff = 0;
++
++#pragma GCC unroll 8
++		for (u32 i = 0; i < 8; i++)
++			diff |= readq_relaxed(p + i) ^ (t->word[i] + x);
++		if (likely(!diff)) {
++			x += t->step;
++			continue;
++		}
++		/* still in the cache, with the same wrong bits */
++		for (u32 i = 0; i < 8; i++) {
++			/* as in the first line */
++			const u64 got = readq_relaxed(p + i) - x;
++
++			if (got == t->word[i])
++				continue;
++			k1_stress_count((got + x) ^ (t->word[i] + x), cs, bad);
++			if ((i >= 2 && got == t->word[i - 2]) ||
++			    (i < 6 && got == t->word[i + 2]))
++				bad->moved++;
++		}
++		x += t->step;
++	}
++}
++
++#define K1_CORE_RUNS		1
++#define K1_CORE_DONE		2
++
++/*
++ * One for each core, in cache lines of its own. Nothing depends on the
++ * coherency between the clusters: what a core writes for another one is
++ * flushed, and the other one flushes its copy before each read.
++ */
++struct k1_stress_core {
++	uintptr_t sp;
++	u32 state;		/* K1_CORE_*, written by the core itself */
++	uintptr_t base[K1_MAX_CS];
++	const u32 *stop;	/* set by core 0, in another cache line */
++	uintptr_t idle;		/* its power-down register */
++	u32 id;
++	u32 cs_num;
++	u32 cores;
++	u32 step;		/* counts the calls of k1_stress_sync() */
++	u32 pass;
++	struct k1_stress_bad bad;
++} __aligned(128);
++
++/* used by the entry below */
++static_assert(sizeof(struct k1_stress_core) == 128);
++static_assert(offsetof(struct k1_stress_core, sp) == 0);
++static_assert(offsetof(struct k1_stress_core, state) == 8);
++
++static struct k1_stress_core *k1_stress_cores __used __section(".data");
++
++static void k1_diag_cache_on(u32 core)
++{
++	csr_set(K1_CSR_CACHE, K1_CACHE_ON);
++	csr_set(K1_CSR_SNOOP, BIT(core % 4));
++	csr_set(K1_CSR_CACHE, K1_CACHE_PREFETCH);
++}
++
++static u32 k1_stress_shared(const u32 *p)
++{
++	k1_diag_flush((uintptr_t)p, (uintptr_t)p + 1);
++	k1_io_fence();
++	return READ_ONCE(*p);
++}
++
++static void k1_stress_share(u32 *p, u32 v)
++{
++	WRITE_ONCE(*p, v);
++	k1_io_fence();
++	k1_diag_flush((uintptr_t)p, (uintptr_t)p + 1);
++	k1_io_fence();
++}
++
++/*
++ * Wait for the other cores: all of them write at the same time, then all of
++ * them read. Core 0 gives up if a core does not come, the other ones when
++ * core 0 says stop.
++ */
++static bool k1_stress_sync(struct k1_stress_core *c)
++{
++	/* the timer needs the global data, which only core 0 has */
++	const u64 t0 = c->id ? 0 : timer_get_us();
++	const u32 step = c->step + 1;
++
++	k1_stress_share(&c->step, step);
++	for (u32 i = 0; i < c->cores; i++) {
++		if (i == c->id)
++			continue;
++		while ((s32)(k1_stress_shared(&k1_stress_cores[i].step) -
++			     step) < 0) {
++			if (k1_stress_shared(c->stop))
++				return true;
++			if (!c->id && timer_get_us() - t0 > K1_STRESS_STOP_US)
++				return false;
++		}
++	}
++	return true;
++}
++
++/*
++ * The pages of 4 KiB are scattered, as in an operating system: in order, a
++ * board had no error at rates that fail in Linux. In every second pass half of
++ * the cores begin with the other rank.
++ */
++static void k1_stress_walk(struct k1_stress_core *c, bool check)
++{
++	const u32 first = c->cs_num == 2 ? c->id >> 1 & c->pass & 1 : 0;
++
++	for (u32 i = 0; i < K1_STRESS_PAGES * c->cs_num; i++) {
++		const u32 cs = i / K1_STRESS_PAGES ^ first;
++		const u32 page = (i * 1365 + c->id * 977) % K1_STRESS_PAGES;
++		const uintptr_t p = c->base[cs] + page * K1_STRESS_PAGE;
++		struct k1_stress_pat t;
++
++		k1_stress_pattern(&t, c->pass, p);
++		if (check)
++			k1_stress_check((u64 *)p, &t, cs, &c->bad);
++		else
++			k1_stress_fill((u64 *)p, &t);
++	}
++	k1_io_fence();
++}
++
++/* write all of the regions of this core, then check them */
++static bool k1_stress_pass(struct k1_stress_core *c)
++{
++	if (!k1_stress_sync(c))
++		return false;
++	k1_stress_walk(c, false);
++	if (!k1_stress_sync(c))
++		return false;
++	k1_stress_walk(c, true);
++	c->pass++;
++	return true;
++}
++
++/* the prefetch goes off first, it could bring lines back */
++static void k1_stress_flush(const struct k1_stress_core *c)
++{
++	csr_clear(K1_CSR_CACHE, K1_CACHE_PREFETCH);
++	for (u32 cs = 0; cs < c->cs_num; cs++)
++		k1_diag_flush(c->base[cs] - K1_STRESS_MARGIN,
++			      c->base[cs] + K1_STRESS_SIZE + K1_STRESS_MARGIN);
++}
++
++/* the C code of the cores 1 to 7; they end powered off, as after a reset */
++static void __noreturn __used k1_stress_secondary(struct k1_stress_core *c)
++{
++	uintptr_t a = K1_SRAM_START;
++	ulong v;
++
++	k1_diag_cache_on(c->id);
++	do {
++		k1_stress_pass(c);
++	} while (!k1_stress_shared(c->stop));
++	k1_stress_flush(c);
++	k1_stress_share(&c->state, K1_CORE_DONE);
++
++	/* nothing is stored from the flush of the SRAM, with the stack, on */
++	asm volatile("1:\n"
++		     INSN_I(OPCODE_MISC_MEM, FUNC3(2), __RD(0), RS1(%0),
++			    SIMM12(2)) "\n"
++		     "add %0, %0, %2\n"
++		     "bltu %0, %3, 1b\n"
++		     "fence\n"
++		     "csrw " __stringify(K1_CSR_MRAOP) ", %4\n"
++		     "fence\n"
++		     "csrc " __stringify(K1_CSR_CACHE) ", 1\n"
++		     "fence\n"
++		     "csrc " __stringify(K1_CSR_SNOOP) ", %5\n"
++		     "fence\n"
++		     "lw %1, 0(%6)\n"
++		     "ori %1, %1, %7\n"
++		     "sw %1, 0(%6)\n"
++		     "fence\n"
++		     "2: wfi\n"
++		     "j 2b\n"
++		     : "+r" (a), "=&r" (v)
++		     : "r" (K1_LINE), "r" (K1_SRAM_END), "r" (K1_MRAOP_FLUSH),
++		       "r" (BIT(c->id % 4)), "r" (c->idle),
++		       "i" (K1_IDLE_PWRDOWN)
++		     : "memory");
++	__builtin_unreachable();
++}
++
++/* first code of the cores 1 to 7, with the caches off and without a stack */
++static void __naked __used __aligned(64) k1_stress_entry(void)
++{
++	asm volatile("csrw mie, zero\n"
++		     "la t0, 1f\n"
++		     "csrw mtvec, t0\n"
++		     "csrr t0, mhartid\n"
++		     "slli t0, t0, 7\n"
++		     "la t1, k1_stress_cores\n"
++		     "ld a0, 0(t1)\n"
++		     "add a0, a0, t0\n"
++		     "ld sp, 0(a0)\n"
++		     "li t0, " __stringify(K1_CORE_RUNS) "\n"
++		     "sw t0, 8(a0)\n"
++		     "fence\n"
++		     "fence.i\n"
++		     "tail k1_stress_secondary\n"
++		     ".balign 4\n"
++		     "1: wfi\n"
++		     "j 1b\n");
++}
++
++/* OpenSBI sets the reset vectors again before it starts the cores */
++static void k1_stress_start(struct k1_stress_core *core, u32 cores)
++{
++	const uintptr_t entry = (uintptr_t)k1_stress_entry;
++	u64 t0;
++
++	k1_stress_cores = core;
++	k1_io_fence();
++	k1_diag_flush(K1_SRAM_START, K1_SRAM_END);
++	k1_io_fence();
++	k1_w32(K1_APMU_RVBADDR_C0, entry);
++	k1_w32(K1_APMU_RVBADDR_C0 + 4, entry >> 32);
++	k1_w32(K1_APMU_RVBADDR_C1, entry);
++	k1_w32(K1_APMU_RVBADDR_C1 + 4, entry >> 32);
++	for (u32 i = 1; i < cores; i++) {
++		k1_rmw32(core[i].idle, ~K1_IDLE_PWRDOWN, 0);
++		k1_w32(K1_APMU_WAKEUP_0, BIT(i));
++		/*
++		 * The first core of cluster 1 powers it up, and requests for
++		 * the other ones are lost until then.
++		 */
++		t0 = timer_get_us();
++		while (!k1_stress_shared(&core[i].state) &&
++		       timer_get_us() - t0 < K1_STRESS_START_US)
++			;
++	}
++}
++
++/* bits of the cores that did not stop */
++static u32 k1_stress_stop(struct k1_stress_core *core, u32 cores, u32 *stop,
++			  void (*alive)(void))
++{
++	const u64 t0 = timer_get_us();
++	u32 left = GENMASK(cores - 1, 1);
++
++	k1_stress_share(stop, 1);
++	while (left && timer_get_us() - t0 < K1_STRESS_STOP_US) {
++		for (u32 i = 1; i < cores; i++)
++			if (left & BIT(i) &&
++			    k1_stress_shared(&core[i].state) == K1_CORE_DONE)
++				left &= ~BIT(i);
++		if (alive)
++			alive();
++	}
++	/* for the last steps of a core, after K1_CORE_DONE */
++	mdelay(5);
++	return left;
++}
++
++int k1_ddr_diag_stress(const struct k1_ddr_boot_cfg *cfg, u32 secs, u32 cores,
++		       void (*alive)(void))
++{
++	static const u16 idle[K1_DIAG_CORES] = {
++		0x124, 0x128, 0x160, 0x164, 0x304, 0x308, 0x30c, 0x310
++	};
++	const uintptr_t base[K1_MAX_CS] = {
++		k1_eye_cs1_cpu(0, 0),
++		k1_eye_cs1_cpu(k1_r32(cfg->ddr + K1_MC_CS1_HI),
++			       k1_r32(cfg->ddr + K1_MC_CS1_MAP)),
++	};
++	const ulong cache = csr_read(K1_CSR_CACHE);
++	const ulong snoop = csr_read(K1_CSR_SNOOP);
++	struct k1_stress_core core[K1_DIAG_CORES] = {};
++	u8 stack[K1_DIAG_CORES - 1][K1_STRESS_STACK] __aligned(128);
++	u32 stop[K1_LINE / sizeof(u32)] __aligned(64) = {};
++	struct k1_stress_bad bad = {};
++	u32 pass = 0, left = 0;
++	u64 t0, t;
++
++	/* the wake-up register is the one of core 0 */
++	if (cores > 1 && csr_read(CSR_MHARTID))
++		return -ENODEV;
++
++	for (u32 i = 0; i < cores; i++) {
++		core[i].id = i;
++		core[i].cs_num = cfg->cs_num;
++		core[i].cores = cores;
++		core[i].stop = stop;
++		core[i].idle = K1_APMU_BASE + idle[i];
++		if (i)
++			core[i].sp = (uintptr_t)stack[i - 1] + K1_STRESS_STACK;
++		for (u32 cs = 0; cs < cfg->cs_num; cs++)
++			core[i].base[cs] = base[cs] + i * K1_STRESS_STRIDE;
++	}
++
++	t0 = timer_get_us();
++	k1_diag_cache_on(0);
++	if (cores > 1)
++		k1_stress_start(core, cores);
++	do {
++		if (!k1_stress_pass(&core[0]))
++			break;
++		if (alive)
++			alive();
++	} while (timer_get_us() - t0 < secs * 1000000ULL && !tstc());
++	if (cores > 1)
++		left = k1_stress_stop(core, cores, stop, alive);
++	t = timer_get_us() - t0;
++
++	k1_stress_flush(&core[0]);
++	k1_diag_cache_off(cache, snoop);
++	while (tstc())
++		getchar();
++	if (left) {
++		printf("stress: cores 0x%x did not stop\n", left);
++		return -ETIMEDOUT;
++	}
++
++	for (u32 i = 0; i < cores; i++) {
++		const struct k1_stress_bad *b = &core[i].bad;
++
++		pass += core[i].pass;
++		bad.words += b->words;
++		bad.moved += b->moved;
++		bad.inverted += b->inverted;
++		for (u32 cs = 0; cs < K1_MAX_CS; cs++)
++			bad.rank[cs] += b->rank[cs];
++		for (u32 j = 0; j < 8; j++)
++			bad.byte[j] += b->byte[j];
++	}
++	/* each pass writes and reads it all */
++	printf("stress: %u core%s, %u passes of %u MiB in each rank, %u MB/s, %u wrong words\n",
++	       cores, cores > 1 ? "s" : "", pass, (u32)(K1_STRESS_SIZE / SZ_1M),
++	       (u32)(2ULL * pass * cfg->cs_num * K1_STRESS_SIZE / t), bad.words);
++	if (cores > 1) {
++		puts("  passes of each core:");
++		for (u32 i = 0; i < cores; i++)
++			printf(" %u", core[i].pass);
++		putc('\n');
++	}
++	if (!bad.words)
++		return 0;
++	printf("  rank 0: %u, rank 1: %u; bytes 0 to 7 of the words:",
++	       bad.rank[0], bad.rank[1]);
++	for (u32 b = 0; b < 8; b++)
++		printf(" %u", bad.byte[b]);
++	printf("; whole bytes inverted, as by the DMI line: %u\n", bad.inverted);
++	printf("  words with the data of 16 bytes before or after: %u\n",
++	       bad.moved);
++	return 1;
++}
+diff --git a/drivers/ram/spacemit/k1_ddr_diag.h b/drivers/ram/spacemit/k1_ddr_diag.h
+new file mode 100644
+index 0000000000..e0ee144c08
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_diag.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Copyright (C) 2026 Thalles Campagnani */
++/* What the DDR shell shows and tests after a training. */
++#ifndef K1_DDR_DIAG_H
++#define K1_DDR_DIAG_H
++
++#include "k1_ddr_boot.h"
++
++#define K1_DIAG_DMI		8	/* the lane after DQ0 to DQ7 */
++
++/* forget the windows of the last training */
++void k1_ddr_diag_clear(void);
++
++/* window of a lane, in delay steps, found by the eye centering */
++void k1_ddr_diag_window(bool tx, u32 cs, u32 b, u32 lane, u32 width);
++
++/*
++ * Print the temperatures, the margins and the results of the training in rep.
++ * The DRAM must be trained, and nothing may use it during this.
++ */
++void k1_ddr_diag_info(const struct k1_ddr_boot_cfg *cfg,
++		      const struct k1_ddrt_env *env,
++		      const struct k1_ddr_boot_report *rep);
++
++#define K1_DIAG_CORES		8
++
++/*
++ * Write and read the DRAM through the caches for that time, or until a key is
++ * pressed, and call alive, if not NULL, after each pass. The cores from 0 to
++ * cores - 1 do it, each one in its own region of every rank, and are off again
++ * at the end. The code, the data and the stack must be in SRAM. Returns 1 if
++ * there were wrong words, and an error if a core did not stop: the SoC needs a
++ * reset then.
++ */
++int k1_ddr_diag_stress(const struct k1_ddr_boot_cfg *cfg, u32 secs, u32 cores,
++		       void (*alive)(void));
++
++/*
++ * Clock of both CPU clusters. The core supply must be at least at
++ * k1_ddr_cpu_vdd(mhz) before it goes up, and until it is down again.
++ */
++#define K1_CPU_MHZ_NORMAL	614	/* selected at reset */
++
++/* lowest core voltage for this clock, mV; 0 for the normal one or lower */
++u32 k1_ddr_cpu_vdd(u32 mhz);
++
++/*
++ * The clock selected, MHz, 0 if it is not one of the shell. From reset to the
++ * first change the clock is half of it.
++ */
++u32 k1_ddr_cpu_mhz(void);
++
++/* 614, 819, 1000, 1228 or 1600 MHz */
++__must_check int k1_ddr_cpu_set(u32 mhz);
++
++/*
++ * Clock of the CCI-550, between the CPU clusters and the DRAM. The same rules
++ * for the core supply.
++ */
++#define K1_CCI_MHZ_NORMAL	491
++
++u32 k1_ddr_cci_vdd(u32 mhz);
++u32 k1_ddr_cci_mhz(void);
++
++/* 491, 614, 819 or 1000 MHz */
++__must_check int k1_ddr_cci_set(u32 mhz);
++
++/* CPU clock measured with the cycle counter, MHz */
++u32 k1_ddr_cpu_measure(void);
++
++#endif /* K1_DDR_DIAG_H */
+diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
+index 467c02d86a..91f8597117 100644
+--- a/drivers/ram/spacemit/k1_ddr_eye.c
++++ b/drivers/ram/spacemit/k1_ddr_eye.c
+@@ -15,6 +15,7 @@
+  * logsRefs after FSBL-eye-f6.bin, TVAL 0x02b5000b) even after THEADISAEE
+  * and MHCR.DE. With D-cache off a short pattern already hits DRAM.
+  */
++#include "k1_ddr_diag.h"
+ #include "k1_ddr_eye.h"
+ #include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+@@ -256,6 +257,8 @@ static void k1_eye_train_byte(u32 *mem,
+ 			centre[l] = 0xff;
+ 			width[l] = 0;
+ 		}
++		if (CONFIG_SPL_SPACEMIT_K1_DDR_SHELL)
++			k1_ddr_diag_window(rewrite, cs, b, l, w);
+ 	}
+ 	k1_log(env, "indep: fp%u cs%u %s b%u centre %u %u %u %u %u %u %u %u\n",
+ 	       fp, cs, tag, b, centre[0], centre[1], centre[2], centre[3],
+@@ -459,6 +462,8 @@ static void k1_eye_train_dmi(u32 *mem, const struct k1_ddrt_env *env,
+ 		k1_w32(a, save);
+ 		if (w)
+ 			k1_rmw32(a, ~mask, (u32)lo + w / 2);
++		if (CONFIG_SPL_SPACEMIT_K1_DDR_SHELL)
++			k1_ddr_diag_window(tx, cs, b, K1_DIAG_DMI, w);
+ 		k1_log(env, "indep: fp%u cs%u %s b%u dmi was %u window %d+%u\n",
+ 		       fp, cs, tx ? "tx" : "rx", b, save & mask, lo, w);
+ 	}
 diff --git a/drivers/ram/spacemit/k1_ddr_shell.c b/drivers/ram/spacemit/k1_ddr_shell.c
 new file mode 100644
-index 0000000000..16b35fccfb
+index 0000000000..d07df6322b
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_shell.c
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,579 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -491,8 +1566,11 @@ index 0000000000..16b35fccfb
 +#include <time.h>
 +#include <vsprintf.h>
 +#include <linux/bitops.h>
++#include <linux/errno.h>
 +#include <linux/kernel.h>
 +#include <linux/string.h>
++#include <linux/stringify.h>
++#include "k1_ddr_diag.h"
 +#include "k1_ddr_init.h"
 +#include "k1_ddr_shell.h"
 +#include "k1_ddr_tune.h"
@@ -500,6 +1578,12 @@ index 0000000000..16b35fccfb
 +
 +#define K1_SHELL_WAIT_S		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL
 +#define K1_SHELL_LINE		256
++#define K1_STRESS_S		10
++#define K1_CPU_MHZ_MIN		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CPU
++#define K1_CPU_MHZ_MAX		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CPU
++#define K1_CCI_MHZ_MIN		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CCI
++#define K1_CCI_MHZ_MAX		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CCI
++#define K1_STRESS_MAX_S		3600
 +
 +/* SoC watchdog, counting at 256 Hz */
 +#define K1_WDT_BASE		0xd4080000UL
@@ -549,7 +1633,10 @@ index 0000000000..16b35fccfb
 +	[K1_TUNE_TXFIX] = { "txfix", K1_LIMIT(TXFIX), "final MR14 (the best one)" },
 +	[K1_TUNE_FP] = { "fp", 0, 3, "frequency point (2)" },
 +	[K1_TUNE_RXPUCAL] = { "rxpucal", 0, 1, "code, DRAM pull-up calibration" },
-+	[K1_TUNE_DMI] = { "dm", 0, 1, "center the DMI lines (1)" },
++	[K1_TUNE_CENEYE] = { "ceneye", 0, 1, "center the eye; 0: none of these" },
++	[K1_TUNE_CENDMI] = { "cendmi", 0, 1, "center the DMI lines" },
++	[K1_TUNE_CENRXV] = { "cenrxv", 0, 1, "center the read Vref" },
++	[K1_TUNE_CENTXV] = { "centxv", 0, 1, "center the write Vref" },
 +	[K1_TUNE_MEM] = { "mem", 1, 512, "MiB to check in each rank (1)" },
 +};
 +
@@ -557,23 +1644,35 @@ index 0000000000..16b35fccfb
 +	struct k1_ddr_boot_cfg cfg;
 +	const struct k1_ddrt_env *env;
 +	struct k1_ddrt_result last;
++	struct k1_ddr_boot_report rep;
 +	u8 last_fp;
 +	bool used;		/* the controller was started before */
 +	bool good;		/* the last training passed */
++	bool wrong;		/* and stress found wrong words with it */
 +	u32 wdt_s;		/* watchdog while a command runs, 0 if off */
 +};
 +
 +static const char k1_shell_usage[] =
 +	"train rate=MT/s [NAME=VALUE ...]  train and check the DRAM\n"
 +	"volt [vdd=mV] [vdd2=mV] [vdd1=mV] set or show the supply voltages\n"
-+	"native RATE         train with the table of the driver\n"
++	"native RATE [cen...=0|1]  train with the table of the driver\n"
++	"info                temperatures, margins and results of the last training\n"
++	"stress [SECONDS] [core=N]  write and check the DRAM through the caches (10 s),\n"
++	"                    with N cores (1); a key stops it\n"
++	"cpu [MHz]           CPU clock: 614, 819, 1000, 1228 or 1600; all but 614 need\n"
++	"                    vdd=950, the last one vdd=1050; limited to "
++	__stringify(K1_CPU_MHZ_MIN) ".." __stringify(K1_CPU_MHZ_MAX) "\n"
++	"cci [MHz]           clock between CPU and DRAM: 491, or 614 with vdd=950,\n"
++	"                    819 with vdd=1050, 1000 with vdd=1130; limited to "
++	__stringify(K1_CCI_MHZ_MIN) ".." __stringify(K1_CCI_MHZ_MAX) "\n"
 +	"read OFFSET         controller register, in hex\n"
 +	"wdt SECONDS         reset if a command hangs for this long, 0 to turn it off\n"
 +	"continue [SECONDS]  continue the boot with the last training, if it passed,\n"
 +	"                    and reset after SECONDS\n"
 +	"quit                normal voltages, and the training of the driver\n"
 +	"Every train starts from the 2666 MT/s timings, as the same time in ns.\n"
-+	"Only the voltages are kept from the one before. NAME:\n"
++	"Only the voltages are kept from the one before. The cen... ones are as\n"
++	"configured if not given. NAME:\n"
 +	"  3a0[15:8]=N       field of a controller register, 3a0=HEX the whole word\n";
 +
 +static void k1_shell_help(void)
@@ -631,6 +1730,11 @@ index 0000000000..16b35fccfb
 +	return 0;
 +}
 +
++static bool k1_centering_eye(void)
++{
++	return k1_tune.centering[0];
++}
++
 +/* train with k1_tune, or with the table of the driver */
 +static void k1_shell_run(struct k1_shell *s, u32 rate, bool tuned)
 +{
@@ -644,10 +1748,13 @@ index 0000000000..16b35fccfb
 +		k1_shell_reset(s);
 +	s->used = true;
 +	s->cfg.data_rate = rate;
++	k1_ddr_diag_clear();
 +	if (s->wdt_s)
 +		k1_tune.alive = k1_wdt_kick;
 +	rc = k1_ddr_tune_train(&s->cfg, s->env, tuned, &rep);
 +	s->good = !rc;
++	s->wrong = false;
++	s->rep = rep;
 +	if (rep.rc) {
 +		printf("FAIL: %s, rc %d, last pass fp%u, stage %s, PHY status 0x%x\n",
 +		       k1_ddr_step_name(rep.fail_step), rc, s->last_fp,
@@ -655,7 +1762,7 @@ index 0000000000..16b35fccfb
 +		       s->last.phy_status);
 +		return;
 +	}
-+	if (tuned)
++	if (tuned && k1_centering_eye())
 +		printf("narrowest window: read %u of 32, write %u of 48\n",
 +		       k1_tune.rx_window, k1_tune.tx_window);
 +	printf("%s: %u MB at %u MT/s (fp%u)\n", rc ? "FAIL" : "PASS",
@@ -700,17 +1807,19 @@ index 0000000000..16b35fccfb
 +	       k1_ddr_tune_field(off, hi, lo, v);
 +}
 +
-+static bool k1_shell_arg(const char *key, const char *val, bool volt)
++/* only the parameters from first to last, and the register fields if all */
++static bool k1_shell_arg(const char *key, const char *val,
++			 enum k1_tune_id first, enum k1_tune_id last)
 +{
 +	const struct k1_shell_param *p = k1_shell_params;
 +	u32 id = 0, v;
 +
 +	while (id < ARRAY_SIZE(k1_shell_params) && strcmp(key, p[id].name))
 +		id++;
-+	if (volt && (id < K1_TUNE_VDD || id > K1_TUNE_VDD1))
-+		return false;
 +	if (id == ARRAY_SIZE(k1_shell_params))
-+		return k1_shell_addr(key, val);
++		return last == K1_TUNE_MEM && k1_shell_addr(key, val);
++	if (id < first || id > last)
++		return false;
 +	if (!k1_shell_num(val, k1_tune.rate, &v))
 +		return false;
 +	if (v < p[id].min || v > p[id].max) {
@@ -721,7 +1830,8 @@ index 0000000000..16b35fccfb
 +	return k1_ddr_tune_set(id, v);
 +}
 +
-+static bool k1_shell_args(const struct k1_shell *s, char *args, bool volt)
++static bool k1_shell_args(const struct k1_shell *s, char *args,
++			  enum k1_tune_id first, enum k1_tune_id last)
 +{
 +	char *key;
 +
@@ -733,7 +1843,7 @@ index 0000000000..16b35fccfb
 +			continue;
 +		if (val)
 +			*val++ = 0;
-+		if (val && k1_shell_arg(key, val, volt))
++		if (val && k1_shell_arg(key, val, first, last))
 +			continue;
 +		printf("%s: not accepted\n", key);
 +		return false;
@@ -741,32 +1851,166 @@ index 0000000000..16b35fccfb
 +	return true;
 +}
 +
++/* the supplies in k1_tune, if the clocks in use allow it */
++static int k1_shell_volt(void)
++{
++	const u32 need = max(k1_ddr_cpu_vdd(k1_ddr_cpu_mhz()),
++			     k1_ddr_cci_vdd(k1_ddr_cci_mhz()));
++	const u32 mv = k1_tune.rail_mv[0];
++
++	if (mv && mv < need) {
++		printf("the clocks of cpu and cci need vdd=%u\n", need);
++		return -EINVAL;
++	}
++	return k1_ddr_tune_volt(k1_tune.rail_mv);
++}
++
++/*
++ * The clock in args, if it is in the limits and the core voltage is enough;
++ * normal needs no more.
++ */
++static bool k1_shell_mhz(const char *name, const char *args, u32 normal,
++			 u32 min, u32 max, u32 (*vdd)(u32 mhz), u32 *mhz)
++{
++	u32 need;
++
++	if (!k1_shell_num(args, 0, mhz))
++		*mhz = 0;
++	need = vdd(*mhz);
++	if (*mhz != normal && !need) {
++		k1_shell_help();
++		return false;
++	}
++	if (*mhz < min || *mhz > max) {
++		printf("%s is limited to %u..%u\n", name, min, max);
++		return false;
++	}
++	if (need && k1_ddr_tune_vdd() < need) {
++		printf("%u MHz needs vdd=%u or more, see volt\n", *mhz, need);
++		return false;
++	}
++	return true;
++}
++
++static void k1_shell_cpu(const char *args)
++{
++	u32 mhz;
++
++	if (*args) {
++		if (!k1_shell_mhz("cpu", args, K1_CPU_MHZ_NORMAL,
++				  K1_CPU_MHZ_MIN, K1_CPU_MHZ_MAX,
++				  k1_ddr_cpu_vdd, &mhz))
++			return;
++		if (k1_ddr_cpu_set(mhz))
++			puts("clock not set\n");
++	}
++	printf("CPU at %u MHz\n", k1_ddr_cpu_measure());
++}
++
++static void k1_shell_cci(const char *args)
++{
++	u32 mhz;
++
++	if (*args) {
++		if (!k1_shell_mhz("cci", args, K1_CCI_MHZ_NORMAL,
++				  K1_CCI_MHZ_MIN, K1_CCI_MHZ_MAX,
++				  k1_ddr_cci_vdd, &mhz))
++			return;
++		if (k1_ddr_cci_set(mhz))
++			puts("clock not set\n");
++	}
++	printf("CCI at %u MHz\n", k1_ddr_cci_mhz());
++}
++
++/* before the normal voltages, and before the boot goes on */
++static void k1_shell_clk_normal(void)
++{
++	if ((k1_ddr_cpu_mhz() != K1_CPU_MHZ_NORMAL &&
++	     k1_ddr_cpu_set(K1_CPU_MHZ_NORMAL)) ||
++	    (k1_ddr_cci_mhz() != K1_CCI_MHZ_NORMAL &&
++	     k1_ddr_cci_set(K1_CCI_MHZ_NORMAL)))
++		puts("the clocks are not the normal ones\n");
++}
++
++static void k1_shell_stress(struct k1_shell *s, char *args)
++{
++	u32 secs = K1_STRESS_S, cores = 1;
++	char *arg;
++	int ret;
++
++	while ((arg = strsep(&args, " "))) {
++		const bool core = !strncmp(arg, "core=", 5);
++
++		if (!*arg)
++			continue;
++		if (!k1_shell_num(core ? arg + 5 : arg, 0, core ? &cores : &secs))
++			secs = 0;
++		if (!secs || secs > K1_STRESS_MAX_S || !cores ||
++		    cores > K1_DIAG_CORES) {
++			printf("stress [1..%u] [core=1..%u]\n", K1_STRESS_MAX_S,
++			       K1_DIAG_CORES);
++			return;
++		}
++	}
++	ret = k1_ddr_diag_stress(&s->cfg, secs, cores,
++				 s->wdt_s ? k1_wdt_kick : NULL);
++	if (ret == -ETIMEDOUT) {
++		puts("reset\n");
++		k1_wdt_start(1);
++		for (;;)
++			;
++	}
++	if (ret < 0)
++		printf("stress: error %d\n", ret);
++	if (ret > 0)
++		s->wrong = true;
++}
++
 +static void k1_shell_train(struct k1_shell *s, char *args)
 +{
-+	if (!k1_shell_args(s, args, false))
++	if (!k1_shell_args(s, args, K1_TUNE_RATE, K1_TUNE_MEM))
 +		return;
 +	if (!k1_tune.rate) {
 +		printf("rate= is needed\n");
 +		return;
 +	}
-+	if (!k1_ddr_tune_volt(k1_tune.rail_mv))
++	if (!k1_centering_eye() && (k1_tune.rx_vref != K1_TUNE_VREF_AUTO ||
++				    k1_tune.tx_vref != K1_TUNE_VREF_AUTO)) {
++		printf("rxfix= and txfix= need ceneye=1\n");
++		return;
++	}
++	if (!k1_shell_volt())
 +		k1_shell_run(s, k1_tune.rate, true);
 +}
 +
 +static void k1_shell_cmd(struct k1_shell *s, const char *cmd, char *args)
 +{
++	static const u16 keep[K1_TUNE_N_RAIL];
 +	u32 v;
 +
 +	if (!strcmp(cmd, "train")) {
 +		k1_shell_train(s, args);
 +	} else if (!strcmp(cmd, "volt")) {
-+		if (k1_shell_args(s, args, true) &&
-+		    k1_ddr_tune_volt(k1_tune.rail_mv))
++		if (k1_shell_args(s, args, K1_TUNE_VDD, K1_TUNE_VDD1) &&
++		    k1_shell_volt())
 +			puts("voltage not changed\n");
-+	} else if (!strcmp(cmd, "native") && k1_shell_num(args, 0, &v) &&
++	} else if (!strcmp(cmd, "native") &&
++		   k1_shell_num(strsep(&args, " "), 0, &v) &&
 +		   (v == 2666 || k1_ddr_fallback_rate(v) || v == 1066)) {
-+		k1_ddr_tune_reset(s->cfg.type);
-+		k1_shell_run(s, v, false);
++		if (k1_shell_args(s, args, K1_TUNE_CENEYE, K1_TUNE_CENTXV))
++			k1_shell_run(s, v, false);
++	} else if (!strcmp(cmd, "info") && s->good) {
++		if (!k1_ddr_tune_volt(keep))	/* prints them */
++			k1_ddr_diag_info(&s->cfg, s->env, &s->rep);
++	} else if (!strcmp(cmd, "stress") && s->good) {
++		k1_shell_stress(s, args);
++	} else if (!s->good && (!strcmp(cmd, "info") ||
++				!strcmp(cmd, "stress"))) {
++		puts("no good training\n");
++	} else if (!strcmp(cmd, "cpu")) {
++		k1_shell_cpu(args);
++	} else if (!strcmp(cmd, "cci")) {
++		k1_shell_cci(args);
 +	} else if (!strcmp(cmd, "read") && s->used) {
 +		v = simple_strtoul(args, NULL, 16);
 +		if (v < 0x4000 && !(v & 3))
@@ -779,11 +2023,11 @@ index 0000000000..16b35fccfb
 +	}
 +}
 +
-+static void k1_shell_line(char *line, u32 size)
++static void k1_shell_line(const char *prompt, char *line, u32 size)
 +{
 +	u32 n = 0;
 +
-+	puts("DDR> ");
++	puts(prompt);
 +	for (;;) {
 +		const int c = getchar();
 +
@@ -799,6 +2043,16 @@ index 0000000000..16b35fccfb
 +	}
 +	line[n] = 0;
 +	putc('\n');
++}
++
++static bool k1_shell_confirm(void)
++{
++	char line[8];
++
++	puts("WARNING: stress found wrong words with this training\n");
++	k1_shell_line("Are you sure you want to continue the boot? [y/N] ",
++		      line, sizeof(line));
++	return !strcmp(line, "y") || !strcmp(line, "yes");
 +}
 +
 +static bool k1_shell_key(void)
@@ -828,6 +2082,7 @@ index 0000000000..16b35fccfb
 +	s.cfg.pass_ctx = &s;
 +
 +	/* a reset by the watchdog leaves the PMIC as it was */
++	k1_shell_clk_normal();
 +	if (k1_ddr_tune_volt_normal())
 +		puts("the voltages are not the normal ones\n");
 +	if (!k1_shell_key())
@@ -837,7 +2092,7 @@ index 0000000000..16b35fccfb
 +		char *args = line, *cmd;
 +		u32 secs = 0;
 +
-+		k1_shell_line(line, sizeof(line));
++		k1_shell_line("DDR> ", line, sizeof(line));
 +		cmd = strsep(&args, " ");
 +		if (!args)
 +			args = cmd + strlen(cmd);
@@ -855,8 +2110,11 @@ index 0000000000..16b35fccfb
 +				printf("continue [1..%u]\n", K1_WDT_MAX_S);
 +				continue;
 +			}
++			if (s.wrong && !k1_shell_confirm())
++				continue;
 +			if (secs)
 +				k1_wdt_start(secs);
++			k1_shell_clk_normal();
 +			return true;
 +		}
 +		if (s.wdt_s)
@@ -866,6 +2124,7 @@ index 0000000000..16b35fccfb
 +			k1_wdt_stop();
 +	}
 +
++	k1_shell_clk_normal();
 +	if (k1_ddr_tune_volt_normal())
 +		puts("the voltages are not the normal ones\n");
 +	if (s.used)
@@ -896,7 +2155,7 @@ index 0000000000..1f066f68bf
 +
 +#endif /* K1_DDR_SHELL_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
-index b714994368..f2190f8d28 100644
+index db3c0239f9..dfd98f7527 100644
 --- a/drivers/ram/spacemit/k1_ddr_spl.c
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
 @@ -11,6 +11,7 @@
@@ -907,7 +2166,7 @@ index b714994368..f2190f8d28 100644
  #include "k1_ddr_tune.h"
  #include "k1_ddrt_io.h"
  
-@@ -262,6 +263,11 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+@@ -263,6 +264,11 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
  	};
  	int rc;
  
@@ -916,53 +2175,40 @@ index b714994368..f2190f8d28 100644
 +		return 0;
 +	}
 +
- 	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) &&
- 	    !k1_spl_override(&obs, &cfg, &rep, data_rate))
+ 	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_TUNE) &&
+ 	    !k1_spl_override(&obs, &cfg, &rep))
  		goto done;
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.c b/drivers/ram/spacemit/k1_ddr_tune.c
-index 937880f65c..66b9a3f22d 100644
+index 72ef5a0ec3..318d38ff0e 100644
 --- a/drivers/ram/spacemit/k1_ddr_tune.c
 +++ b/drivers/ram/spacemit/k1_ddr_tune.c
-@@ -9,6 +9,7 @@
- #include <linux/bitops.h>
- #include <linux/delay.h>
- #include <linux/kernel.h>
-+#include <linux/sizes.h>
- #include <power/pmic.h>
- #include <power/spacemit_p1.h>
- #include "k1_ddr_eye.h"
-@@ -485,6 +486,13 @@ static u64 k1_tune_pattern(uintptr_t a, u64 inv)
- 	return (a * 0x9e3779b97f4a7c15ULL) ^ inv;
+@@ -452,6 +452,15 @@ static int k1_rail_set(struct udevice *pmic, const struct k1_tune_rail *r,
+ 	return 0;
  }
  
-+/* a long check must not look like a hang */
-+static void k1_tune_alive(u32 i)
++u32 k1_ddr_tune_vdd(void)
 +{
-+	if (!(i % (SZ_1M / 8)) && k1_tune.alive)
-+		k1_tune.alive();
++	struct udevice *pmic;
++
++	if (uclass_get_device(UCLASS_PMIC, 0, &pmic))
++		return 0;
++	return k1_rail_get(pmic, &k1_tune_rails[0]);
 +}
 +
- /* wrong 64-bit words */
- static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
+ int k1_ddr_tune_volt(const u16 mv[K1_TUNE_N_RAIL])
  {
-@@ -504,6 +512,7 @@ static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
- 			for (u32 i = 0; i < n; i++) {
- 				const uintptr_t a = base[cs] + i * 8UL;
+ 	struct udevice *pmic;
+@@ -500,6 +509,8 @@ static u32 k1_tune_mem_mib(uintptr_t base, u64 inv, bool check)
+ 	const uintptr_t end = base + SZ_1M;
+ 	u32 bad = 0;
  
-+				k1_tune_alive(i);
- 				writeq_relaxed(k1_tune_pattern(a, inv),
- 					       (void *)a);
- 			}
-@@ -513,6 +522,7 @@ static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
- 			for (u32 i = 0; i < n; i++) {
- 				const uintptr_t a = base[cs] + i * 8UL;
- 
-+				k1_tune_alive(i);
- 				bad += readq_relaxed((void *)a) !=
- 				       k1_tune_pattern(a, inv);
- 			}
++	if (k1_tune.alive)
++		k1_tune.alive();
+ 	for (uintptr_t a = base; a < end; a += 8) {
+ 		if (check)
+ 			bad += readq_relaxed((void *)a) !=
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
-index 80a16813e6..d2d70f6960 100644
+index d8a3d46cd3..27c4de63b7 100644
 --- a/drivers/ram/spacemit/k1_ddr_tune.h
 +++ b/drivers/ram/spacemit/k1_ddr_tune.h
 @@ -2,8 +2,9 @@
@@ -977,7 +2223,7 @@ index 80a16813e6..d2d70f6960 100644
   */
  #ifndef K1_DDR_TUNE_H
  #define K1_DDR_TUNE_H
-@@ -70,6 +71,7 @@ struct k1_ddr_tune {
+@@ -75,6 +76,7 @@ struct k1_ddr_tune {
  	u16 mem_mib;		/* to check in each rank */
  	u16 rail_mv[K1_TUNE_N_RAIL];	/* 0 to keep the voltage */
  	u32 rate;
@@ -985,6 +2231,16 @@ index 80a16813e6..d2d70f6960 100644
  	struct k1_io_cfg io;
  	/* controller fields, the last one wins */
  	struct k1_ddr_tune_field field[K1_TUNE_N_FIELD];
+@@ -123,6 +125,9 @@ bool k1_ddr_tune_set(enum k1_tune_id id, u32 v);
+ /* one field of a controller word; false if the word is not known */
+ bool k1_ddr_tune_field(u32 off, u32 hi, u32 lo, u32 val);
+ 
++/* the core supply now, mV, 0 if it is not known */
++u32 k1_ddr_tune_vdd(void);
++
+ /* set and print the supplies, mV, 0 to keep one */
+ __must_check int k1_ddr_tune_volt(const u16 mv[K1_TUNE_N_RAIL]);
+ __must_check int k1_ddr_tune_volt_normal(void);
 -- 
 2.47.3
 

@@ -43,7 +43,8 @@ The cover letter lists what changed in v2.
 Patches 0004 and 0005 are optional features, off by default: with the
 defaults `u-boot-spl.bin` is the same with and without them.
 `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*` replaces the data rate, timings, drive
-strengths and voltages at build time. `CONFIG_SPL_SPACEMIT_K1_DDR_SHELL=3` adds
+strengths and voltages at build time, with `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE=y`;
+without it these values are ignored. `CONFIG_SPL_SPACEMIT_K1_DDR_SHELL=3` adds
 a shell on the serial console to try such values by hand, after a key pressed
 in the first 3 seconds. Both are described in `doc/board/spacemit/k1-spl.rst`.
 
@@ -307,10 +308,10 @@ so drift is reported before a rebase is due.
   rate, and retries at 2400, 2133, 1333, 1200 and 1066 if the training fails.
   Tested from RAM on both boards (2026-12-27, same checks, 0 errors): 2666 by
   default, and 2133 after a forced failure of 2666 and 2400. Both boards
-  also passed at 2666 with `CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER` disabled.
+  also passed at 2666 with `CONFIG_SPL_SPACEMIT_K1_DDR_CENTERING_EYE` disabled.
   The steps below 2133 have not been run in this chain, and this version has
-  not been written to eMMC. `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE` sets
-  another rate; `CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS` prints CL, tRCD and
+  not been written to eMMC. `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`, with
+  `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE=y`, sets another rate; `CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS` prints CL, tRCD and
   the other DRAM timings.
 - The legacy `ddr_fw.bin` path (`CONFIG_SPL_SPACEMIT_K1_DDR` disabled) was
   last build-tested on v2027.01-rc3.
