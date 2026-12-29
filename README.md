@@ -37,9 +37,17 @@ The cover letter lists what changed in v2.
 | 0001 | ram: spacemit: add K1 DDR init native driver |
 | 0002 | riscv: spacemit: k1: use native SPL DDR driver instead of blob |
 | 0003 | doc: spacemit: update K1 build instructions for native DDR init |
+| 0004 | ram: spacemit: k1: let the configuration override training values |
+| 0005 | ram: spacemit: k1: add a DDR shell to SPL |
 
-Base: **v2027.01-rc3** (`ee1b3477e3af`). The series applies cleanly there
-and on upstream `main` as of 2026-12-01.
+Patches 0004 and 0005 are optional features, off by default: with the
+defaults `u-boot-spl.bin` is the same with and without them.
+`CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*` replaces the data rate, timings, drive
+strengths and voltages at build time. `CONFIG_SPL_SPACEMIT_K1_DDR_SHELL=3` adds
+a shell on the serial console to try such values by hand, after a key pressed
+in the first 3 seconds. Both are described in `doc/board/spacemit/k1-spl.rst`.
+
+Base: **v2027.01-rc5** (`904d52b8cc8a`). The series applies cleanly there.
 
 ## Community patches
 
@@ -47,14 +55,9 @@ and on upstream `main` as of 2026-12-01.
 list, that this repository's firmware needs but that the pinned base does
 not have yet. Each one is dropped once the base includes it.
 
-| Patch | Subject | Source |
-|-------|---------|--------|
-| 0001 | usb: onboard-hub: Add support for VIA Labs VL817 | [v2 1/2](https://lore.kernel.org/u-boot/20261113031613.435429-1-alan.tseng.cs@gmail.com/), Hung-Chun Tseng |
-
-The BPI-F3 puts a VL817 hub in front of all its USB ports, with its supply
-and reset on GPIOs; without this patch U-Boot leaves the hub off and finds
-no USB device. Patch 2/2 of that series (`CONFIG_USB_ONBOARD_HUB=y`) is
-already in v2027.01-rc3, so only 1/2 is carried here.
+There are none now, so the directory does not exist. The last one, "usb:
+onboard-hub: Add support for VIA Labs VL817" (Hung-Chun Tseng), which the
+BPI-F3 needs for its USB ports, is part of v2027.01-rc5.
 
 ## Local patches
 
@@ -216,9 +219,9 @@ Two kinds of release:
 
 - **nightly**: pre-release rebuilt on every push to `main`;
 - **v\***: a fixed release for each `v*` tag. Tags follow the U-Boot base
-  plus a revision, `v<u-boot version>-<n>`, e.g. `v2027.01-rc3-1` for the
-  first release on v2027.01-rc3
-  (`git tag -a v2027.01-rc3-1 && git push origin v2027.01-rc3-1`).
+  plus a revision, `v<u-boot version>-<n>`, e.g. `v2027.01-rc5-1` for the
+  first release on v2027.01-rc5
+  (`git tag -a v2027.01-rc5-1 && git push origin v2027.01-rc5-1`).
 
 `FSBL.bin` is signed with SpacemiT's public default keys, so it only boots on
 boards without secure boot fused (such as the BPI-F3).
@@ -288,9 +291,29 @@ so drift is reported before a rebase is due.
 
 ## Status
 
-- RFC v2, build-tested on v2027.01-rc3 with `CONFIG_SPL_SPACEMIT_K1_DDR`
-  enabled (default) and disabled (legacy `ddr_fw.bin` path). Not yet re-run
-  on silicon; v1 was tested on two BPI-F3 boards (see the cover letter).
+- RFC v2, tested on two BPI-F3 boards on v2027.01-rc5 with OpenSBI v1.9
+  (2026-12-27, 2400 MT/s):
+  - both boot from eMMC boot0 (SPL and `u-boot.itb`) through UEFI and GRUB
+    into the installed Arch Linux, which reports this U-Boot version;
+  - the memory checks below ran after the boot from eMMC on the 8 GiB board,
+    and after a RAM boot (SPL over USB download mode, `u-boot.itb` over the
+    UART) on the 16 GiB one.
+
+  On both, one address in each 1 GiB of DRAM (8 and 16 of them) keeps its
+  own value after the caches are evicted, the USB hub and the eMMC are
+  detected, and Linux 7.4.0-rc4 memory soaks of 1 to 6 GiB (up to eight
+  processes, about four minutes in total) finish with 0 errors.
+- The DDR driver now trains at 2666 MT/s when the board EEPROM has no DDR data
+  rate, and retries at 2400, 2133, 1333, 1200 and 1066 if the training fails.
+  Tested from RAM on both boards (2026-12-27, same checks, 0 errors): 2666 by
+  default, and 2133 after a forced failure of 2666 and 2400. Both boards
+  also passed at 2666 with `CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER` disabled.
+  The steps below 2133 have not been run in this chain, and this version has
+  not been written to eMMC. `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE` sets
+  another rate; `CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS` prints CL, tRCD and
+  the other DRAM timings.
+- The legacy `ddr_fw.bin` path (`CONFIG_SPL_SPACEMIT_K1_DDR` disabled) was
+  last build-tested on v2027.01-rc3.
 - `git diff --check` is clean. `checkpatch.pl` gives one warning, "does
   MAINTAINERS need updating?", on patch 1: the new files are listed in
   `board/spacemit/k1/MAINTAINERS`, which checkpatch does not read, and the

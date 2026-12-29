@@ -1,7 +1,7 @@
-From c489f1e92eb3e0e843c39cc520cabb1bb29e18f5 Mon Sep 17 00:00:00 2001
+From ebca74fe874d7cbcb1a04bf6171ca8d93d3600ec Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:37 -0300
-Subject: [RFC PATCH v2 2/3] riscv: spacemit: k1: use native SPL DDR driver
+Subject: [RFC PATCH v2 2/5] riscv: spacemit: k1: use native SPL DDR driver
  instead of blob
 
 Enable CONFIG_SPL_SPACEMIT_K1_DDR by default in spacemit_k1_defconfig
@@ -18,12 +18,12 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi |  2 ++
  arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |  2 ++
  board/spacemit/k1/Makefile                |  2 ++
- board/spacemit/k1/spl.c                   | 36 ++++++++++++++++++-----
+ board/spacemit/k1/spl.c                   | 40 ++++++++++++++++++-----
  configs/spacemit_k1_defconfig             |  1 +
- 5 files changed, 36 insertions(+), 7 deletions(-)
+ 5 files changed, 39 insertions(+), 8 deletions(-)
 
 diff --git a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
-index 36c1bfc1..cfb10df7 100644
+index 36c1bfc12f..cfb10df73d 100644
 --- a/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
 +++ b/arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi
 @@ -106,11 +106,13 @@
@@ -41,7 +41,7 @@ index 36c1bfc1..cfb10df7 100644
  		u-boot-any {
  			type = "section";
 diff --git a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
-index f2688a18..af87fbc6 100644
+index f2688a1868..af87fbc6d4 100644
 --- a/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
 +++ b/arch/riscv/dts/k1-musepi-pro-u-boot.dtsi
 @@ -143,11 +143,13 @@
@@ -59,7 +59,7 @@ index f2688a18..af87fbc6 100644
  		u-boot-any {
  			type = "section";
 diff --git a/board/spacemit/k1/Makefile b/board/spacemit/k1/Makefile
-index a57af2e1..8bbd1bef 100644
+index a57af2e1f0..8bbd1bef68 100644
 --- a/board/spacemit/k1/Makefile
 +++ b/board/spacemit/k1/Makefile
 @@ -6,6 +6,7 @@
@@ -76,7 +76,7 @@ index a57af2e1..8bbd1bef 100644
  clean-files += $(FW_TARGET)
 +endif
 diff --git a/board/spacemit/k1/spl.c b/board/spacemit/k1/spl.c
-index 50f9f399..35a712b5 100644
+index 50f9f399a0..5a51eeb3de 100644
 --- a/board/spacemit/k1/spl.c
 +++ b/board/spacemit/k1/spl.c
 @@ -12,12 +12,14 @@
@@ -106,7 +106,18 @@ index 50f9f399..35a712b5 100644
  
  char product_name[I2C_BUF_SIZE] = "k1";
  
-@@ -358,11 +361,10 @@ int read_ddr_info(struct ddr_cfg *cfg)
+@@ -301,7 +304,9 @@ void pmic_init(void)
+ static void ddr_cfg_init(struct ddr_cfg *cfg)
+ {
+ 	memset(cfg, 0, sizeof(struct ddr_cfg));
+-	cfg->data_rate = DDR_DEFAULT_DATA_RATE;
++	/* the native driver has its own default for an empty EEPROM */
++	if (!IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR))
++		cfg->data_rate = DDR_DEFAULT_DATA_RATE;
+ 	cfg->cs_num = DDR_DEFAULT_CS_NUM;
+ 	cfg->tx_odt = DDR_DEFAULT_TX_ODT;
+ 	strcpy(cfg->type, DDR_DEFAULT_TYPE);
+@@ -358,11 +363,10 @@ int read_ddr_info(struct ddr_cfg *cfg)
  	return 0;
  }
  
@@ -119,7 +130,7 @@ index 50f9f399..35a712b5 100644
  	ddr_init_func_t ddr_init;
  
  	pos = binman_sym(ulong, ddr_fw, image_pos);
-@@ -381,13 +383,33 @@ void ddr_early_init(void)
+@@ -381,13 +385,33 @@ void ddr_early_init(void)
  	 */
  	asm volatile ("fence.i" ::: "memory");
  
@@ -157,7 +168,7 @@ index 50f9f399..35a712b5 100644
  	 * The DDR firmware leaves the CS1 map valid on single-rank boards too,
  	 * and dram_init() adds up every valid map.
 diff --git a/configs/spacemit_k1_defconfig b/configs/spacemit_k1_defconfig
-index d9cb6c8c..1f028bb9 100644
+index d9cb6c8ceb..1f028bb96a 100644
 --- a/configs/spacemit_k1_defconfig
 +++ b/configs/spacemit_k1_defconfig
 @@ -105,6 +105,7 @@ CONFIG_DM_REGULATOR=y
@@ -169,5 +180,5 @@ index d9cb6c8c..1f028bb9 100644
  CONFIG_DEBUG_UART_SHIFT=2
  CONFIG_DEBUG_UART_ANNOUNCE=y
 -- 
-2.56.1
+2.47.3
 

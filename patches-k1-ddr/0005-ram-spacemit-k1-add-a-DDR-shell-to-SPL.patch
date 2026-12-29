@@ -1,0 +1,932 @@
+From b7b8f306ba045c66e649e66a2f6758a7114805fd Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Mon, 28 Dec 2026 23:48:53 -0300
+Subject: [RFC PATCH v2 5/5] ram: spacemit: k1: add a DDR shell to SPL
+
+Finding the values of a new board or DRAM part, or its limits, takes many
+trials, and each one needs a new SPL and a way to load it. Add an optional
+shell on the serial console of SPL, entered with a key before the DDR
+initialization, that trains with the values that are typed, checks the
+memory and says what failed. "continue" goes on with the boot with the
+last training, "quit" with the one of the driver.
+
+CONFIG_SPL_SPACEMIT_K1_DDR_SHELL is the time to wait for the key, in
+seconds. With 0, the default, there is no shell and SPL is the same as
+before, byte by byte. CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_* and
+_MAX_* limit what each parameter accepts. The highest core voltage is by
+default the limit of the SoC, 1050 mV.
+
+As trials often hang the bus, a watchdog can be set to run during each
+command.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ doc/board/spacemit/k1-spl.rst       |  48 ++++
+ drivers/ram/spacemit/Kconfig        | 356 ++++++++++++++++++++++++-
+ drivers/ram/spacemit/Makefile       |   5 +
+ drivers/ram/spacemit/k1_ddr_shell.c | 388 ++++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_shell.h |  17 ++
+ drivers/ram/spacemit/k1_ddr_spl.c   |   6 +
+ drivers/ram/spacemit/k1_ddr_tune.h  |   5 +-
+ 7 files changed, 822 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/ram/spacemit/k1_ddr_shell.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_shell.h
+
+diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
+index c56c092f80..6482bc06f2 100644
+--- a/doc/board/spacemit/k1-spl.rst
++++ b/doc/board/spacemit/k1-spl.rst
+@@ -277,6 +277,54 @@ voltages and trains again with the values of the driver.
+    more than 1050 mV is above the limit of the SoC. Linux may lower this
+    supply again when it changes the CPU frequency.
+ 
++DDR shell
++~~~~~~~~~
++
++The DDR shell trains the DRAM with values typed on the serial console, to find
++the ones for a new board or DRAM part, or its limits, without building SPL for
++each trial. It stores nothing.
++
++``CONFIG_SPL_SPACEMIT_K1_DDR_SHELL`` is the time, in seconds, that SPL waits
++for a key before it goes on with the usual boot. With 0, the default, there is
++no shell::
++
++    k1-ddr: vdd 900 mV, vdd2 1100 mV, vdd1 1800 mV
++    k1-ddr: press a key for the DDR shell (3 s)
++    DDR> train rate=2666
++    k1-ddr: vdd 900 mV, vdd2 1100 mV, vdd1 1800 mV
++    training at 2666 MT/s (fp2)
++    k1-ddr: memory: 1 MiB in each rank, 0 wrong words
++    narrowest window: read 9 of 32, write 10 of 48
++    PASS: 8192 MB at 2666 MT/s (fp2)
++    DDR> continue
++
++==========================  =================================================
++Command                     Action
++==========================  =================================================
++``train rate=N [NAME=N]``   set the voltages given, train and check the memory
++``volt [vdd=] [vdd2=]``     set or show the supply voltages, ``vdd1=`` too
++``native RATE``             train with the table of the driver
++``read OFFSET``             print a memory controller register
++``wdt SECONDS``             reset the board if a command takes longer
++``continue [SECONDS]``      continue the boot with the last training, if it
++                            passed, and reset the board after ``SECONDS``
++``quit``                    restore the normal voltages and continue the boot
++                            with the training of the driver
++``help``                    the commands, and each parameter with its limits
++==========================  =================================================
++
++The parameters have the names of the ``OVERRIDE`` options above, in lower case,
++and ``mem=``, the MiB to check in each rank. ``3a0[15:8]=N`` sets a field of a
++controller register. Values that work can be made permanent with those options.
++
++``CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_*`` and ``..._LIMIT_MAX_*`` limit
++what the shell accepts for each parameter, but not the register fields. By
++default ``vdd`` stops at 1050 mV, the limit of the SoC.
++
++A failed trial often hangs the bus. ``wdt 20`` before the first one makes the
++board start again by itself. The voltages survive that reset, so the shell sets
++the normal ones when it starts.
++
+ References
+ ~~~~~~~~~~~
+ 
+diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
+index 3635b87bab..e52f361a73 100644
+--- a/drivers/ram/spacemit/Kconfig
++++ b/drivers/ram/spacemit/Kconfig
+@@ -252,6 +252,360 @@ config SPL_SPACEMIT_K1_DDR_OVERRIDE
+ 		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD2 != 0 || \
+ 		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD1 != 0
+ 
++config SPL_SPACEMIT_K1_DDR_SHELL
++	int "Seconds to wait for a key to enter the K1 DDR shell"
++	depends on SPL_SPACEMIT_K1_DDR
++	range 0 60
++	default 0
++	help
++	  With a value above 0, SPL waits that many seconds for a key on the
++	  serial console before the DDR initialization. A key opens a shell
++	  that trains the DRAM at any data rate, timing, drive strength, Vref
++	  and supply voltage, checks the memory and continues the boot with
++	  the result. Without a key the boot goes on as usual. This is for
++	  overclocking and for the bring-up of boards and DRAM parts. Nothing
++	  is stored.
++
++	  The shell accepts settings at which the memory corrupts data. It
++	  makes SPL about 10 KiB larger.
++
++	  With 0 there is no shell, and SPL is the same as without this
++	  option. If unsure, use 0.
++
++if SPL_SPACEMIT_K1_DDR_SHELL != 0
++
++menu "Limits of the values accepted by the K1 DDR shell"
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RATE
++	int "Data rate, lowest (MT/s)"
++	range 700 4300
++	default 700
++	help
++	  The shell refuses a lower rate= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_RATE
++	int "Data rate, highest (MT/s)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RATE 4300
++	default 4300
++	help
++	  The shell refuses a higher rate= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD
++	int "Core supply, lowest (mV)"
++	range 900 1160
++	default 900
++	help
++	  The shell refuses a lower vdd= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_VDD
++	int "Core supply, highest (mV)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD 1160
++	default 1050
++	help
++	  The shell refuses a higher vdd= than this.
++
++	  WARNING: this supply also feeds the CPU cores and the GPU. More than
++	  1050 is above the limit of the SoC and may damage it.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD2
++	int "DRAM VDD2 supply, lowest (mV)"
++	range 1060 1170
++	default 1060
++	help
++	  The shell refuses a lower vdd2= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_VDD2
++	int "DRAM VDD2 supply, highest (mV)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD2 1170
++	default 1170
++	help
++	  The shell refuses a higher vdd2= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD1
++	int "DRAM VDD1 supply, lowest (mV)"
++	range 1700 1950
++	default 1700
++	help
++	  The shell refuses a lower vdd1= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_VDD1
++	int "DRAM VDD1 supply, highest (mV)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_VDD1 1950
++	default 1950
++	help
++	  The shell refuses a higher vdd1= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CL
++	int "CL of x8 parts, lowest (clocks)"
++	range 10 40
++	default 10
++	help
++	  The shell refuses a lower cl= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CL
++	int "CL of x8 parts, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CL 40
++	default 40
++	help
++	  The shell refuses a higher cl= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_WL
++	int "WL, lowest (clocks)"
++	range 4 63
++	default 4
++	help
++	  The shell refuses a lower wl= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_WL
++	int "WL, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_WL 63
++	default 63
++	help
++	  The shell refuses a higher wl= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_GATE
++	int "Distance from the read gate to CL, lowest (clocks)"
++	range 1 9
++	default 1
++	help
++	  The shell refuses a lower gate= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_GATE
++	int "Distance from the read gate to CL, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_GATE 9
++	default 9
++	help
++	  The shell refuses a higher gate= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRCD
++	int "TRCD, lowest (clocks)"
++	range 1 255
++	default 1
++	help
++	  The shell refuses a lower trcd= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TRCD
++	int "TRCD, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRCD 255
++	default 255
++	help
++	  The shell refuses a higher trcd= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRP
++	int "TRP, lowest (clocks)"
++	range 1 255
++	default 1
++	help
++	  The shell refuses a lower trp= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TRP
++	int "TRP, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRP 255
++	default 255
++	help
++	  The shell refuses a higher trp= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRAS
++	int "TRAS, lowest (clocks)"
++	range 1 255
++	default 1
++	help
++	  The shell refuses a lower tras= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TRAS
++	int "TRAS, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRAS 255
++	default 255
++	help
++	  The shell refuses a higher tras= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRC
++	int "TRC, lowest (clocks)"
++	range 1 255
++	default 1
++	help
++	  The shell refuses a lower trc= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TRC
++	int "TRC, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRC 255
++	default 255
++	help
++	  The shell refuses a higher trc= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRFC
++	int "TRFC, lowest (clocks)"
++	range 1 65535
++	default 1
++	help
++	  The shell refuses a lower trfc= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TRFC
++	int "TRFC, highest (clocks)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TRFC 65535
++	default 65535
++	help
++	  The shell refuses a higher trfc= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CAVREF
++	int "Command and address Vref, lowest (register code)"
++	range 0 255
++	default 0
++	help
++	  The shell refuses a lower cavref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_CAVREF
++	int "Command and address Vref, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_CAVREF 255
++	default 255
++	help
++	  The shell refuses a higher cavref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXVREF
++	int "First write Vref, lowest (register code)"
++	range 0 255
++	default 0
++	help
++	  The shell refuses a lower txvref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TXVREF
++	int "First write Vref, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXVREF 255
++	default 255
++	help
++	  The shell refuses a higher txvref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_SOCODT
++	int "ODT of the SoC given to the DRAM, lowest (register code)"
++	range 0 7
++	default 0
++	help
++	  The shell refuses a lower socodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_SOCODT
++	int "ODT of the SoC given to the DRAM, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_SOCODT 7
++	default 7
++	help
++	  The shell refuses a higher socodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXODT
++	int "ODT of the DRAM for writes, lowest (register code)"
++	range 0 7
++	default 0
++	help
++	  The shell refuses a lower txodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TXODT
++	int "ODT of the DRAM for writes, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXODT 7
++	default 7
++	help
++	  The shell refuses a higher txodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXDRV
++	int "Drive strength of the DRAM for reads, lowest (register code)"
++	range 0 15
++	default 0
++	help
++	  The shell refuses a lower rxdrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_RXDRV
++	int "Drive strength of the DRAM for reads, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXDRV 15
++	default 15
++	help
++	  The shell refuses a higher rxdrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXPDRV
++	int "Pull-up drive strength for writes, lowest (register code)"
++	range 0 7
++	default 0
++	help
++	  The shell refuses a lower txpdrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TXPDRV
++	int "Pull-up drive strength for writes, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXPDRV 7
++	default 7
++	help
++	  The shell refuses a higher txpdrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXNDRV
++	int "Pull-down drive strength for writes, lowest (register code)"
++	range 0 7
++	default 0
++	help
++	  The shell refuses a lower txndrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TXNDRV
++	int "Pull-down drive strength for writes, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXNDRV 7
++	default 7
++	help
++	  The shell refuses a higher txndrv= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXODT
++	int "ODT of the PHY for reads, lowest (register code)"
++	range 0 7
++	default 0
++	help
++	  The shell refuses a lower rxodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_RXODT
++	int "ODT of the PHY for reads, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXODT 7
++	default 7
++	help
++	  The shell refuses a higher rxodt= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXVREF
++	int "First read Vref, lowest (register code)"
++	range 0 255
++	default 0
++	help
++	  The shell refuses a lower rxvref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_RXVREF
++	int "First read Vref, highest (register code)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXVREF 255
++	default 255
++	help
++	  The shell refuses a higher rxvref= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXFIX
++	int "Final read Vref, lowest (PHY step)"
++	range 0 15
++	default 0
++	help
++	  The shell refuses a lower rxfix= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_RXFIX
++	int "Final read Vref, highest (PHY step)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_RXFIX 15
++	default 15
++	help
++	  The shell refuses a higher rxfix= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXFIX
++	int "Final write Vref, lowest (MR14 value)"
++	range 21 36
++	default 21
++	help
++	  The shell refuses a lower txfix= than this.
++
++config SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_TXFIX
++	int "Final write Vref, highest (MR14 value)"
++	range SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_TXFIX 36
++	default 36
++	help
++	  The shell refuses a higher txfix= than this.
++
++endmenu
++
++endif
++
+ config SPL_SPACEMIT_K1_DDR_TUNE
+ 	def_bool y
+-	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE
++	depends on SPL_SPACEMIT_K1_DDR
++	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE || SPL_SPACEMIT_K1_DDR_SHELL != 0
+diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
+index 191a017f11..58ce7cd0cc 100644
+--- a/drivers/ram/spacemit/Makefile
++++ b/drivers/ram/spacemit/Makefile
+@@ -9,3 +9,8 @@ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
+ 	k1_ddr_spl.o
+ 
+ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) += k1_ddr_tune.o
++
++# the wait in seconds, 0 for no shell
++ifneq ($(filter-out 0,$(CONFIG_SPL_SPACEMIT_K1_DDR_SHELL)),)
++obj-y += k1_ddr_shell.o
++endif
+diff --git a/drivers/ram/spacemit/k1_ddr_shell.c b/drivers/ram/spacemit/k1_ddr_shell.c
+new file mode 100644
+index 0000000000..34b7927034
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_shell.c
+@@ -0,0 +1,388 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Copyright (C) 2026 Thalles Campagnani */
++/*
++ * Serial shell to train the K1 DRAM by hand in SPL: data rate, timings, drive
++ * strengths, Vref and supply voltages. See doc/board/spacemit/k1-spl.rst.
++ *
++ * .bss is cleared only after the DDR initialization, so the state is on the
++ * stack of k1_ddr_shell().
++ */
++#include <console.h>
++#include <stdio.h>
++#include <time.h>
++#include <vsprintf.h>
++#include <linux/bitops.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include "k1_ddr_init.h"
++#include "k1_ddr_shell.h"
++#include "k1_ddr_tune.h"
++#include "k1_ddrt_io.h"
++
++#define K1_SHELL_WAIT_S		CONFIG_SPL_SPACEMIT_K1_DDR_SHELL
++#define K1_SHELL_LINE		256
++
++/* SoC watchdog, counting at 256 Hz */
++#define K1_WDT_BASE		0xd4080000UL
++#define K1_WDT_KEY1		0xb0
++#define K1_WDT_KEY2		0xb4
++#define K1_WDT_ENABLE		0xb8
++#define K1_WDT_MATCH		0xbc
++#define K1_WDT_STATUS		0xc0
++#define K1_WDT_COUNT_RESET	0xc8
++#define K1_WDT_HZ		256
++#define K1_WDT_MAX_S		255
++#define K1_MPMU_WDT_CLK		0xd4050200UL
++#define K1_MPMU_RESET_EN	0xd4051020UL
++
++#define K1_LIMIT(id) \
++	CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MIN_##id, \
++	CONFIG_SPL_SPACEMIT_K1_DDR_SHELL_LIMIT_MAX_##id
++
++static const struct k1_shell_param {
++	char name[8];
++	u16 min;
++	u16 max;
++	const char *help;
++} k1_shell_params[] = {
++	[K1_TUNE_RATE] = { "rate", K1_LIMIT(RATE), "MT/s" },
++	[K1_TUNE_VDD] = { "vdd", K1_LIMIT(VDD), "mV, core and DDR PHY" },
++	[K1_TUNE_VDD2] = { "vdd2", K1_LIMIT(VDD2), "mV, DRAM" },
++	[K1_TUNE_VDD1] = { "vdd1", K1_LIMIT(VDD1), "mV, DRAM" },
++	[K1_TUNE_CL] = { "cl", K1_LIMIT(CL), "x8: 10 16 22 26 32 36 40 (26)" },
++	[K1_TUNE_WL] = { "wl", K1_LIMIT(WL), "clocks (the one of cl)" },
++	[K1_TUNE_GATE] = { "gate", K1_LIMIT(GATE), "read gate, clocks before cl (5)" },
++	[K1_TUNE_TRCD] = { "trcd", K1_LIMIT(TRCD), "clocks, or as 18ns after rate=" },
++	[K1_TUNE_TRP] = { "trp", K1_LIMIT(TRP), "the same" },
++	[K1_TUNE_TRAS] = { "tras", K1_LIMIT(TRAS), "the same" },
++	[K1_TUNE_TRC] = { "trc", K1_LIMIT(TRC), "the same" },
++	[K1_TUNE_TRFC] = { "trfc", K1_LIMIT(TRFC), "the same" },
++	[K1_TUNE_CAVREF] = { "cavref", K1_LIMIT(CAVREF), "code, CA Vref" },
++	[K1_TUNE_TXVREF] = { "txvref", K1_LIMIT(TXVREF), "code, first write Vref" },
++	[K1_TUNE_SOCODT] = { "socodt", K1_LIMIT(SOCODT), "code, SoC ODT" },
++	[K1_TUNE_TXODT] = { "txodt", K1_LIMIT(TXODT), "code, DRAM ODT" },
++	[K1_TUNE_RXDRV] = { "rxdrv", K1_LIMIT(RXDRV), "code, DRAM drive" },
++	[K1_TUNE_TXPDRV] = { "txpdrv", K1_LIMIT(TXPDRV), "code, PHY pull-up drive" },
++	[K1_TUNE_TXNDRV] = { "txndrv", K1_LIMIT(TXNDRV), "code, PHY pull-down drive" },
++	[K1_TUNE_RXODT] = { "rxodt", K1_LIMIT(RXODT), "code, PHY ODT" },
++	[K1_TUNE_RXVREF] = { "rxvref", K1_LIMIT(RXVREF), "code, first read Vref" },
++	[K1_TUNE_RXFIX] = { "rxfix", K1_LIMIT(RXFIX), "final read Vref (the best one)" },
++	[K1_TUNE_TXFIX] = { "txfix", K1_LIMIT(TXFIX), "final MR14 (the best one)" },
++	[K1_TUNE_FP] = { "fp", 0, 3, "frequency point (2)" },
++	[K1_TUNE_RXPUCAL] = { "rxpucal", 0, 1, "code, DRAM pull-up calibration" },
++	[K1_TUNE_DMI] = { "dm", 0, 1, "center the DMI lines (1)" },
++	[K1_TUNE_MEM] = { "mem", 1, 512, "MiB to check in each rank (1)" },
++};
++
++struct k1_shell {
++	struct k1_ddr_boot_cfg cfg;
++	const struct k1_ddrt_env *env;
++	struct k1_ddrt_result last;
++	u8 last_fp;
++	bool used;		/* the controller was started before */
++	bool good;		/* the last training passed */
++	u32 wdt_s;		/* watchdog while a command runs, 0 if off */
++};
++
++static const char k1_shell_usage[] =
++	"train rate=MT/s [NAME=VALUE ...]  train and check the DRAM\n"
++	"volt [vdd=mV] [vdd2=mV] [vdd1=mV] set or show the supply voltages\n"
++	"native RATE         train with the table of the driver\n"
++	"read OFFSET         controller register, in hex\n"
++	"wdt SECONDS         reset if a command takes longer, 0 to turn it off\n"
++	"continue [SECONDS]  continue the boot with the last training, if it passed,\n"
++	"                    and reset after SECONDS\n"
++	"quit                normal voltages, and the training of the driver\n"
++	"Every train starts from the 2666 MT/s timings, as the same time in ns.\n"
++	"Only the voltages are kept from the one before. NAME:\n"
++	"  3a0[15:8]=N       field of a controller register, 3a0=HEX the whole word\n";
++
++static void k1_shell_help(void)
++{
++	puts(k1_shell_usage);
++	for (u32 i = 0; i < ARRAY_SIZE(k1_shell_params); i++) {
++		const struct k1_shell_param *p = &k1_shell_params[i];
++
++		printf("  %-8s %u..%u  %s\n", p->name, p->min, p->max, p->help);
++	}
++}
++
++static void k1_wdt_write(u32 off, u32 val)
++{
++	k1_w32(K1_WDT_BASE + K1_WDT_KEY1, 0xbaba);
++	k1_w32(K1_WDT_BASE + K1_WDT_KEY2, 0xeb10);
++	k1_w32(K1_WDT_BASE + off, val);
++}
++
++static void k1_wdt_start(u32 secs)
++{
++	/* bus and function clock on, reset released */
++	k1_rmw32(K1_MPMU_WDT_CLK, ~0u, BIT(1) | BIT(0));
++	k1_rmw32(K1_MPMU_WDT_CLK, ~4U, 0);
++	k1_wdt_write(K1_WDT_STATUS, 0);
++	k1_wdt_write(K1_WDT_MATCH, secs * K1_WDT_HZ);
++	k1_wdt_write(K1_WDT_ENABLE, BIT(1) | BIT(0));
++	k1_wdt_write(K1_WDT_COUNT_RESET, 1);
++	k1_rmw32(K1_MPMU_RESET_EN, ~0u, BIT(4));
++}
++
++static void k1_wdt_stop(void)
++{
++	k1_wdt_write(K1_WDT_ENABLE, 0);
++}
++
++static void k1_shell_reset(const struct k1_shell *s)
++{
++	const struct k1_ddr_hw hw = k1_ddr_hw_init(&s->cfg, s->env);
++
++	k1_ddr_mc_reset(&hw);
++}
++
++static int k1_shell_on_pass(void *ctx, const struct k1_ddrt_result *r, u32 pp)
++{
++	struct k1_shell *s = ctx;
++
++	s->last = *r;
++	s->last_fp = pp;
++	return 0;
++}
++
++/* train with k1_tune, or with the table of the driver */
++static void k1_shell_run(struct k1_shell *s, u32 rate, bool tuned)
++{
++	struct k1_ddr_boot_report rep = {};
++	int rc;
++
++	/* a hang leaves this as the last line */
++	printf("training at %u MT/s (fp%u)\n", rate,
++	       tuned ? k1_tune.fp : k1_ddr_final_fp(rate));
++	if (s->used)
++		k1_shell_reset(s);
++	s->used = true;
++	s->cfg.data_rate = rate;
++	rc = k1_ddr_tune_train(&s->cfg, s->env, tuned, &rep);
++	s->good = !rc;
++	if (rep.rc) {
++		printf("FAIL: %s, rc %d, last pass fp%u, stage %s, PHY status 0x%x\n",
++		       k1_ddr_step_name(rep.fail_step), rc, s->last_fp,
++		       k1_ddrt_stage_name(s->last.fail_stage),
++		       s->last.phy_status);
++		return;
++	}
++	if (tuned)
++		printf("narrowest window: read %u of 32, write %u of 48\n",
++		       k1_tune.rx_window, k1_tune.tx_window);
++	printf("%s: %u MB at %u MT/s (fp%u)\n", rc ? "FAIL" : "PASS",
++	       rep.size_mb, rate, rep.final_pp);
++}
++
++/* decimal, 0x..., or a time as 18ns if the data rate is known */
++static bool k1_shell_num(const char *str, u32 rate, u32 *v)
++{
++	char *end;
++
++	*v = simple_strtoul(str, &end, 0);
++	if (end == str)
++		return false;
++	if (!strcmp(end, "ns") && rate && *v < 1000) {
++		*v = DIV_ROUND_UP(*v * rate, 2000);
++		return true;
++	}
++	return !*end;
++}
++
++/* 3a0=HEX or 3a0[15:8]=N */
++static bool k1_shell_addr(const char *key, const char *val)
++{
++	char *p;
++	const u32 off = simple_strtoul(key, &p, 16);
++	u32 hi, lo, v;
++
++	if (p == key)
++		return false;
++	if (!*p) {
++		v = simple_strtoul(val, &p, 16);
++		return p != val && !*p && k1_ddr_tune_field(off, 31, 0, v);
++	}
++	if (*p++ != '[')
++		return false;
++	hi = simple_strtoul(p, &p, 10);
++	if (*p++ != ':')
++		return false;
++	lo = simple_strtoul(p, &p, 10);
++	return !strcmp(p, "]") && k1_shell_num(val, k1_tune.rate, &v) &&
++	       k1_ddr_tune_field(off, hi, lo, v);
++}
++
++static bool k1_shell_arg(const char *key, const char *val, bool volt)
++{
++	const struct k1_shell_param *p = k1_shell_params;
++	u32 id = 0, v;
++
++	while (id < ARRAY_SIZE(k1_shell_params) && strcmp(key, p[id].name))
++		id++;
++	if (volt && (id < K1_TUNE_VDD || id > K1_TUNE_VDD1))
++		return false;
++	if (id == ARRAY_SIZE(k1_shell_params))
++		return k1_shell_addr(key, val);
++	if (!k1_shell_num(val, k1_tune.rate, &v))
++		return false;
++	if (v < p[id].min || v > p[id].max) {
++		printf("%s is limited to %u..%u\n", key, p[id].min, p[id].max);
++		return false;
++	}
++
++	return k1_ddr_tune_set(id, v);
++}
++
++static bool k1_shell_args(const struct k1_shell *s, char *args, bool volt)
++{
++	char *key;
++
++	k1_ddr_tune_reset(s->cfg.type);
++	while ((key = strsep(&args, " "))) {
++		char *val = strchr(key, '=');
++
++		if (!*key)
++			continue;
++		if (val)
++			*val++ = 0;
++		if (val && k1_shell_arg(key, val, volt))
++			continue;
++		printf("%s: not accepted\n", key);
++		return false;
++	}
++	return true;
++}
++
++static void k1_shell_train(struct k1_shell *s, char *args)
++{
++	if (!k1_shell_args(s, args, false))
++		return;
++	if (!k1_tune.rate) {
++		printf("rate= is needed\n");
++		return;
++	}
++	if (!k1_ddr_tune_volt(k1_tune.rail_mv))
++		k1_shell_run(s, k1_tune.rate, true);
++}
++
++static void k1_shell_cmd(struct k1_shell *s, const char *cmd, char *args)
++{
++	u32 v;
++
++	if (!strcmp(cmd, "train")) {
++		k1_shell_train(s, args);
++	} else if (!strcmp(cmd, "volt")) {
++		if (k1_shell_args(s, args, true) &&
++		    k1_ddr_tune_volt(k1_tune.rail_mv))
++			puts("voltage not changed\n");
++	} else if (!strcmp(cmd, "native") && k1_shell_num(args, 0, &v) &&
++		   (v == 2666 || k1_ddr_fallback_rate(v) || v == 1066)) {
++		k1_ddr_tune_reset(s->cfg.type);
++		k1_shell_run(s, v, false);
++	} else if (!strcmp(cmd, "read") && s->used) {
++		v = simple_strtoul(args, NULL, 16);
++		if (v < 0x4000 && !(v & 3))
++			printf("%x=%08x\n", v, k1_r32(s->cfg.ddr + v));
++	} else if (!strcmp(cmd, "wdt") && k1_shell_num(args, 0, &v) &&
++		   v <= K1_WDT_MAX_S) {
++		s->wdt_s = v;
++	} else {
++		k1_shell_help();
++	}
++}
++
++static void k1_shell_line(char *line, u32 size)
++{
++	u32 n = 0;
++
++	puts("DDR> ");
++	for (;;) {
++		const int c = getchar();
++
++		if (c == '\r' || c == '\n')
++			break;
++		if ((c == '\b' || c == 0x7f) && n) {
++			n--;
++			puts("\b \b");
++		} else if (c >= ' ' && c < 0x7f && n < size - 1) {
++			line[n++] = c;
++			putc(c);
++		}
++	}
++	line[n] = 0;
++	putc('\n');
++}
++
++static bool k1_shell_key(void)
++{
++	const u64 t0 = timer_get_us();
++
++	printf("k1-ddr: press a key for the DDR shell (%u s)\n",
++	       K1_SHELL_WAIT_S);
++	while (!tstc())
++		if (timer_get_us() - t0 > K1_SHELL_WAIT_S * 1000000ULL)
++			return false;
++	while (tstc())
++		getchar();
++	return true;
++}
++
++bool k1_ddr_shell(const struct k1_ddr_boot_cfg *cfg,
++		  const struct k1_ddrt_env *env)
++{
++	struct k1_shell s = {
++		.cfg = *cfg,
++		.env = env,
++	};
++	char line[K1_SHELL_LINE];
++
++	s.cfg.on_pass = k1_shell_on_pass;
++	s.cfg.pass_ctx = &s;
++
++	/* a reset by the watchdog leaves the PMIC as it was */
++	if (k1_ddr_tune_volt_normal())
++		puts("the voltages are not the normal ones\n");
++	if (!k1_shell_key())
++		return false;
++
++	for (;;) {
++		char *args = line, *cmd;
++		u32 secs = 0;
++
++		k1_shell_line(line, sizeof(line));
++		cmd = strsep(&args, " ");
++		if (!args)
++			args = cmd + strlen(cmd);
++		if (!*cmd)
++			continue;
++		if (!strcmp(cmd, "quit"))
++			break;
++		if (!strcmp(cmd, "continue")) {
++			if (!s.good) {
++				puts("no good training to continue with\n");
++				continue;
++			}
++			if (*args && (!k1_shell_num(args, 0, &secs) ||
++				      secs > K1_WDT_MAX_S)) {
++				printf("continue [1..%u]\n", K1_WDT_MAX_S);
++				continue;
++			}
++			if (secs)
++				k1_wdt_start(secs);
++			return true;
++		}
++		if (s.wdt_s)
++			k1_wdt_start(s.wdt_s);
++		k1_shell_cmd(&s, cmd, args);
++		if (s.wdt_s)
++			k1_wdt_stop();
++	}
++
++	if (k1_ddr_tune_volt_normal())
++		puts("the voltages are not the normal ones\n");
++	if (s.used)
++		k1_shell_reset(&s);
++	return false;
++}
+diff --git a/drivers/ram/spacemit/k1_ddr_shell.h b/drivers/ram/spacemit/k1_ddr_shell.h
+new file mode 100644
+index 0000000000..1f066f68bf
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_shell.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Copyright (C) 2026 Thalles Campagnani */
++#ifndef K1_DDR_SHELL_H
++#define K1_DDR_SHELL_H
++
++#include "k1_ddr_boot.h"
++
++/*
++ * Prompt on the serial console, entered by a key press. Only ddr, pmu,
++ * dfc_win, cs_num and type of cfg are used. Returns true if the DRAM was
++ * trained by hand and is to be used as it is, false to go on with the
++ * training of the driver.
++ */
++bool k1_ddr_shell(const struct k1_ddr_boot_cfg *cfg,
++		  const struct k1_ddrt_env *env);
++
++#endif /* K1_DDR_SHELL_H */
+diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
+index b714994368..f2190f8d28 100644
+--- a/drivers/ram/spacemit/k1_ddr_spl.c
++++ b/drivers/ram/spacemit/k1_ddr_spl.c
+@@ -11,6 +11,7 @@
+ #include "k1_ddr_boot.h"
+ #include "k1_ddr_eye.h"
+ #include "k1_ddr_init.h"
++#include "k1_ddr_shell.h"
+ #include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+ 
+@@ -262,6 +263,11 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+ 	};
+ 	int rc;
+ 
++	if (CONFIG_SPL_SPACEMIT_K1_DDR_SHELL && k1_ddr_shell(&cfg, &env)) {
++		log_info("k1-ddr: using the training of the shell\n");
++		return 0;
++	}
++
+ 	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) &&
+ 	    !k1_spl_override(&obs, &cfg, &rep, data_rate))
+ 		goto done;
+diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
+index 80a16813e6..10fdc077b1 100644
+--- a/drivers/ram/spacemit/k1_ddr_tune.h
++++ b/drivers/ram/spacemit/k1_ddr_tune.h
+@@ -2,8 +2,9 @@
+ /* Copyright (C) 2026 Thalles Campagnani */
+ /*
+  * Training with values that replace the ones of the driver, given at build
+- * time (CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*). Without any k1_tuned() is
+- * always false, and the compiler drops every use of them.
++ * time (CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*) or typed in the DDR shell
++ * (CONFIG_SPL_SPACEMIT_K1_DDR_SHELL). Without both k1_tuned() is always
++ * false, and the compiler drops every use of them.
+  */
+ #ifndef K1_DDR_TUNE_H
+ #define K1_DDR_TUNE_H
+-- 
+2.47.3
+

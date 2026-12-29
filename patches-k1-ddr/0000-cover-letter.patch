@@ -1,7 +1,7 @@
 From 841f1b58ae087e60c10e653c7ee8fbb48fe1ff07 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Tue, 1 Dec 2026 11:48:11 -0300
-Subject: [RFC PATCH v2 0/3] ram: spacemit: add native open-source K1 DDR init driver
+Subject: [RFC PATCH v2 0/5] ram: spacemit: add native open-source K1 DDR init driver
 
 This RFC series adds a clean-room, GPL-2.0-or-later LPDDR4/4X DDR
 controller and PHY initialization driver for the SpacemiT K1 SoC in
@@ -12,35 +12,66 @@ Hardware documentation and clean-room specification:
   https://github.com/NoBlobs/SpacemiT_K1_DDR
 
 Changes in v2:
-- Rebased on v2027.01-rc3; patch 3/3 drops the vdd_1v8_mmc line from the
+- Rebased on v2027.01-rc5; patch 3/5 drops the vdd_1v8_mmc line from the
   sample SPL log, as upstream did.
-- Patch 1/3: removed the trailing blank line at end of file in Kconfig,
+- Patch 1/5: removed the trailing blank line at end of file in Kconfig,
   Makefile, k1_ddr_spl.c, k1_ddrt_io.h and k1_ddr.h; moved long log
   format strings to their own line (checkpatch line length).
-- Patch 1/3: on 16 GiB parts, send MR21 again after the last mode
+- Patch 1/5: the eye centering now writes all the data that it checks
+  (on 16 GiB parts the read DQ centering was skipped without a message)
+  and measures the read Vref with two bursts instead of one, which could
+  accept a false window.
+- Patch 1/5: on 16 GiB parts, send MR21 again after the last mode
   register access. Without it, addresses 4 GiB apart in a rank alias, and
   Linux hung once a test touched more than about 1.3 GiB.
-- Patch 2/3: declare the ddr_fw binman symbols with
+- Patch 1/5: SPL now prints the requested data rate, the detected DRAM and
+  the training result on separate lines, and says when it retries at a
+  lower rate. New options: CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER (default
+  y), to leave out the memory-pattern eye centering, and
+  CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS (default n), to print the DRAM
+  timings in use.
+- Patches 1/5 and 2/5: when the board EEPROM has no DDR data rate, train
+  at 2666 MT/s instead of 2400. New option
+  CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE (default 0) to use another
+  rate instead of the EEPROM one. An unsupported rate is lowered to the
+  next supported one.
+- Patch 1/5: 2133 MT/s (fp3) now also works on LPDDR4X; its x8 value of
+  register 0x13e4 was wrong. The fallback now goes through every rate
+  (2666->2400->2133->1333->1200->1066), and an attempt no longer trains
+  frequency points faster than its own, which could make it fail again.
+- Patch 2/5: declare the ddr_fw binman symbols with
   binman_sym_declare_optional() instead of wrapping them and the blob
   path in #if !IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR); dropped unrelated
   re-wrapping of a log_info() call and a comment.
+- New patch 4/5: options to replace the data rate, timings, drive
+  strengths, ODT, Vref and supply voltages at build time
+  (CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*). If the training with them
+  fails, SPL uses the values of the driver.
+- New patch 5/5: an optional shell on the serial console to train with
+  typed values (CONFIG_SPL_SPACEMIT_K1_DDR_SHELL, the seconds to wait for
+  a key, default 0 for no shell), with a lowest and a highest value for
+  each parameter (..._SHELL_LIMIT_MIN_* and ..._SHELL_LIMIT_MAX_*).
+- With the defaults, patches 4/5 and 5/5 leave u-boot-spl.bin identical,
+  byte by byte.
 
 v1: https://lore.kernel.org/u-boot/20261121185739.531651-1-thallescampagnani@gmail.com/
 
 Summary of changes:
-- Patch 1/3 adds the native driver under drivers/ram/spacemit/
+- Patch 1/5 adds the native driver under drivers/ram/spacemit/
   (CONFIG_SPL_SPACEMIT_K1_DDR): PLL1/PLL2 setup, MC/PHY Device_Init,
   MR8 geometry/density detection (x8/x16), address map, hardware DFC
   table, PI write-leveling/read-gate + independent memory-pattern Vref
   and per-DQ eye centering, and automatic rate fallback
-  (2666->2400->1066, 2133/1333->1200->1066, 2400/1200->1066).
-- Patch 2/3 wires CONFIG_SPL_SPACEMIT_K1_DDR=y into spacemit_k1_defconfig
+  (2666->2400->2133->1333->1200->1066).
+- Patch 2/5 wires CONFIG_SPL_SPACEMIT_K1_DDR=y into spacemit_k1_defconfig
   and board/spacemit/k1/spl.c, omitting the ddr_fw.bin binman blob by
   default while keeping the legacy external blob path optional.
-- Patch 3/3 updates doc/board/spacemit/k1-spl.rst.
+- Patch 3/5 updates doc/board/spacemit/k1-spl.rst.
+- Patch 4/5 adds the build-time overrides, for x8 parts.
+- Patch 5/5 adds the DDR shell. It makes SPL about 10 KiB larger.
 
 Testing:
-- Banana Pi BPI-F3 (8 GiB Samsung LPDDR4X, dual-rank x16) and
+- Banana Pi BPI-F3 (8 GiB Samsung LPDDR4X, dual-rank x8) and
   Banana Pi BPI-F3 (16 GiB Micron LPDDR4X, dual-rank x8) across
   1066..2666 MT/s.
 - Native SPL built from this series (without DDR_FW_FILE) booted on the
@@ -53,11 +84,19 @@ Testing:
 - The v2 driver code, in a tree based on next, was run on the 16 GiB
   BPI-F3 at 2400 MT/s: 16 regions across both ranks are distinct, and
   Linux 7.4.0-rc4 soaks of up to 6 GiB from four and eight processes
-  pass without errors. An SPL built from this rebased series plus the
-  other patches of this repository passes the same checks on that board,
-  booting from eMMC.
+  pass without errors. The same checks pass with this series on
+  v2027.01-rc5 plus the other patches of this repository and OpenSBI
+  v1.9.
 - The same v2 driver code on the 8 GiB BPI-F3 at 2400 MT/s: 8 regions
-  are distinct, and the same Linux 7.4.0-rc4 soaks pass without errors.
+  are distinct, and the same Linux 7.4.0-rc4 soaks pass without errors,
+  also with this series on v2027.01-rc5, booting from eMMC.
+- The rate selection and fallback of this version, on v2027.01-rc5 and
+  loaded into RAM over USB and UART: both boards train and run at 2666
+  MT/s by default. With fp2 forced to fail, both go through 2666 and 2400
+  and end at 2133 MT/s. Both also run at 2666 MT/s without
+  the memory-pattern eye centering. In each case every GiB reads back its
+  own value and Linux 7.4.0-rc4 soaks of 1 to 6 GiB pass without errors.
+  The fallback steps below 2133 MT/s were not run on hardware.
 
 Questions for reviewers:
 1. Should CONFIG_SPL_SPACEMIT_K1_DDR be called directly from
@@ -65,40 +104,48 @@ Questions for reviewers:
    DM driver with a DT node?
 2. Should the legacy external ddr_fw.bin path remain behind Kconfig
    during transition, or be removed?
+3. Are the options of patches 4/5 and 5/5 acceptable as Kconfig symbols,
+   one for each parameter, or should there be fewer of them?
 
-Thalles Campagnani (3):
+Thalles Campagnani (5):
   ram: spacemit: add K1 DDR init native driver
   riscv: spacemit: k1: use native SPL DDR driver instead of blob
   doc: spacemit: update K1 build instructions for native DDR init
+  ram: spacemit: k1: let the configuration override training values
+  ram: spacemit: k1: add a DDR shell to SPL
 
  arch/riscv/dts/k1-bananapi-f3-u-boot.dtsi |   2 +
  arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |   2 +
  board/spacemit/k1/MAINTAINERS             |   2 +
  board/spacemit/k1/Makefile                |   2 +
- board/spacemit/k1/spl.c                   |  36 +-
+ board/spacemit/k1/spl.c                   |  40 +-
  configs/spacemit_k1_defconfig             |   1 +
- doc/board/spacemit/k1-spl.rst             |  49 +-
+ doc/board/spacemit/k1-spl.rst             | 144 ++++-
  drivers/Makefile                          |   1 +
  drivers/ram/Kconfig                       |   1 +
  drivers/ram/Makefile                      |   1 +
- drivers/ram/spacemit/Kconfig              |   9 +
- drivers/ram/spacemit/Makefile             |   9 +
- drivers/ram/spacemit/k1_ddr_boot.c        | 306 +++++++++++
- drivers/ram/spacemit/k1_ddr_boot.h        | 116 ++++
- drivers/ram/spacemit/k1_ddr_eye.c         | 438 +++++++++++++++
+ drivers/ram/spacemit/Kconfig              | 611 +++++++++++++++++++++
+ drivers/ram/spacemit/Makefile             |  16 +
+ drivers/ram/spacemit/k1_ddr_boot.c        | 325 +++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.h        | 119 ++++
+ drivers/ram/spacemit/k1_ddr_eye.c         | 498 +++++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h         |  32 ++
- drivers/ram/spacemit/k1_ddr_init.c        | 628 +++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_init.c        | 639 ++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_init.h        |  69 +++
- drivers/ram/spacemit/k1_ddr_spl.c         | 116 ++++
- drivers/ram/spacemit/k1_ddr_tables.c      | 213 ++++++++
+ drivers/ram/spacemit/k1_ddr_shell.c       | 388 +++++++++++++
+ drivers/ram/spacemit/k1_ddr_shell.h       |  17 +
+ drivers/ram/spacemit/k1_ddr_spl.c         | 300 ++++++++++
+ drivers/ram/spacemit/k1_ddr_tables.c      | 216 ++++++++
  drivers/ram/spacemit/k1_ddr_tables.h      |  86 +++
- drivers/ram/spacemit/k1_ddrt.c            | 627 ++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_tune.c        | 550 +++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_tune.h        | 124 +++++
+ drivers/ram/spacemit/k1_ddrt.c            | 634 +++++++++++++++++++++
  drivers/ram/spacemit/k1_ddrt.h            | 116 ++++
  drivers/ram/spacemit/k1_ddrt_io.h         |  40 ++
  drivers/ram/spacemit/k1_ddrt_priv.h       |  25 +
- drivers/ram/spacemit/k1_ddrt_regs.h       | 277 ++++++++++
+ drivers/ram/spacemit/k1_ddrt_regs.h       | 278 ++++++++++
  include/spacemit/k1_ddr.h                 |  21 +
- 27 files changed, 3191 insertions(+), 34 deletions(-)
+ 31 files changed, 5265 insertions(+), 35 deletions(-)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
@@ -107,9 +154,13 @@ Thalles Campagnani (3):
  create mode 100644 drivers/ram/spacemit/k1_ddr_eye.h
  create mode 100644 drivers/ram/spacemit/k1_ddr_init.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_init.h
+ create mode 100644 drivers/ram/spacemit/k1_ddr_shell.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_shell.h
  create mode 100644 drivers/ram/spacemit/k1_ddr_spl.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_tables.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_tables.h
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tune.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tune.h
  create mode 100644 drivers/ram/spacemit/k1_ddrt.c
  create mode 100644 drivers/ram/spacemit/k1_ddrt.h
  create mode 100644 drivers/ram/spacemit/k1_ddrt_io.h
@@ -118,7 +169,7 @@ Thalles Campagnani (3):
  create mode 100644 include/spacemit/k1_ddr.h
 
 
-base-commit: ee1b3477e3af6af1ae9b8f98bc84d2cc6f32a3a6
+base-commit: 904d52b8cc8ae5e7983fc2a328a1fde200702c93
 -- 
-2.56.1
+2.47.3
 

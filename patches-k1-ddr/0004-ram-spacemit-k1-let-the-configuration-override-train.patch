@@ -1,0 +1,1418 @@
+From 866f359c028787d8045b0f3bc0f5e5cfcfdf6883 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Mon, 28 Dec 2026 23:44:39 -0300
+Subject: [RFC PATCH v2 4/5] ram: spacemit: k1: let the configuration override
+ training values
+
+Boards and DRAM parts may need values that are not in the tables of the
+driver. Add options to replace the data rate, the frequency point, the
+main timings, the drive strengths, ODT, Vref and the supply voltages:
+CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*.
+
+The rest of the timings are the ones of 2666 MT/s, scaled to the same time
+at the data rate in use. The change to that rate is the last one, from a
+frequency point that runs from the other PLL. After the training and the
+eye centering, which now includes the DMI lines, a pattern is written and
+read back in each rank. If anything fails, the supplies go back to normal
+and SPL trains with the tables of the driver, as before.
+
+This is only for x8 parts, the ones that could be tested.
+
+With no value replaced, the default, SPL is the same as before, byte by
+byte.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ doc/board/spacemit/k1-spl.rst       |  39 +-
+ drivers/ram/spacemit/Kconfig        | 214 ++++++++++-
+ drivers/ram/spacemit/Makefile       |   2 +
+ drivers/ram/spacemit/k1_ddr_boot.c  |  18 +
+ drivers/ram/spacemit/k1_ddr_eye.c   |  54 +++
+ drivers/ram/spacemit/k1_ddr_init.c  |  13 +-
+ drivers/ram/spacemit/k1_ddr_spl.c   |  91 ++++-
+ drivers/ram/spacemit/k1_ddr_tune.c  | 550 ++++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_tune.h  | 123 +++++++
+ drivers/ram/spacemit/k1_ddrt.c      |   7 +
+ drivers/ram/spacemit/k1_ddrt_regs.h |   1 +
+ 11 files changed, 1099 insertions(+), 13 deletions(-)
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tune.c
+ create mode 100644 drivers/ram/spacemit/k1_ddr_tune.h
+
+diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
+index 53e8ce83e4..c56c092f80 100644
+--- a/doc/board/spacemit/k1-spl.rst
++++ b/doc/board/spacemit/k1-spl.rst
+@@ -225,8 +225,9 @@ To walk through the key lines:
+ 
+ The requested data rate is the one stored in the board EEPROM or, if there is
+ none, 2666 MT/s. Set ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use
+-another one: 2666, 2400, 2133, 1333, 1200 or 1066. If the training fails, SPL
+-retries at 2400, 2133, 1333, 1200 and 1066 MT/s, in this order.
++another one: 2666, 2400, 2133, 1333, 1200 or 1066, or any other from 700 to
++4300 (see below). If the training fails, SPL retries at 2400, 2133, 1333, 1200
++and 1066 MT/s, in this order.
+ ``CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER`` (enabled by default) centers the data eye
+ with memory patterns after the training by the PHY engine, and takes most of
+ the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS`` adds a line
+@@ -242,6 +243,40 @@ DDR messages, verify that ``DDR_FW_FILE`` was set during build and that
+    add ``#define DEBUG`` at the top of ``drivers/ram/spacemit/k1_ddr_spl.c``
+    (or ``board/spacemit/k1/spl.c`` when using the legacy blob) and rebuild.
+ 
++Overriding the DDR values
++~~~~~~~~~~~~~~~~~~~~~~~~~
++
++The ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*`` options replace values of the
++driver in every boot. They are in the menu "Values that replace the ones of the
++K1 DDR driver". With 0 a value is left to the driver.
++
++==================================================  =========================
++Option (after the common prefix)                    Value
++==================================================  =========================
++``RATE``                                            MT/s
++``FP``                                              frequency point (2)
++``CL``, ``WL``, ``GATE``                            clocks
++``TRCD``, ``TRP``, ``TRAS``, ``TRC``, ``TRFC``      clocks
++``SOCODT``, ``TXODT``, ``RXODT``                    ODT, register code
++``RXDRV``, ``TXPDRV``, ``TXNDRV``                   drive, register code
++``CAVREF``, ``TXVREF``, ``RXVREF``                  first Vref, register code
++``RXFIX``, ``TXFIX``                                final Vref
++``VDD``, ``VDD2``, ``VDD1``                         supply voltage, mV
++==================================================  =========================
++
++If any of them is set, or the data rate is not one of the driver, SPL first
++trains with these values. The timings that are not given are the ones of
++2666 MT/s, for the same time in ns. This works only with x8 DRAM parts. If the
++training or the memory check that follows fails, SPL restores the normal
++voltages and trains again with the values of the driver.
++
++.. warning::
++
++   A value that passes in SPL can still corrupt data later: test the memory
++   from the operating system. ``VDD`` also feeds the CPU cores and the GPU, and
++   more than 1050 mV is above the limit of the SoC. Linux may lower this
++   supply again when it changes the CPU frequency.
++
+ References
+ ~~~~~~~~~~~
+ 
+diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
+index 1fb4438015..3635b87bab 100644
+--- a/drivers/ram/spacemit/Kconfig
++++ b/drivers/ram/spacemit/Kconfig
+@@ -13,14 +13,17 @@ config SPL_SPACEMIT_K1_DDR
+ config SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
+ 	int "K1 DDR data rate override (MT/s)"
+ 	depends on SPL_SPACEMIT_K1_DDR
+-	range 0 2666
++	range 0 4300
+ 	default 0
+ 	help
+ 	  Data rate to train the DRAM at, in MT/s. With 0, SPL uses the
+ 	  rate stored in the board EEPROM or, if there is none, 2666.
+ 
+-	  Any other value is used instead of the EEPROM one: 2666, 2400,
+-	  2133, 1333, 1200 or 1066.
++	  Any other value is used instead of the EEPROM one. The driver has
++	  timings for 2666, 2400, 2133, 1333, 1200 and 1066. For another
++	  rate, from 700 to 4300, the ones of 2666 are scaled, only for x8
++	  DRAM parts. Rates above 2666 are overclocking: they may need higher
++	  voltages, and a rate that trains can still corrupt data.
+ 
+ 	  If the training fails, SPL retries at the next lower rate of
+ 	  2666, 2400, 2133, 1333, 1200 and 1066.
+@@ -47,3 +50,208 @@ config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
+ 	  and one mode register read.
+ 
+ 	  If unsure, say N.
++
++menu "Values that replace the ones of the K1 DDR driver"
++	depends on SPL_SPACEMIT_K1_DDR
++
++comment "With 0 a value is left to the driver"
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_FP
++	int "Frequency point"
++	range 0 3
++	default 2
++	help
++	  Frequency point of the controller for the final data rate. fp0 and
++	  fp2 use PLL1, fp1 and fp3 use PLL2.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_CL
++	int "CL (clocks)"
++	range 0 40
++	default 0
++	help
++	  CL of a x8 part: 10, 16, 22, 26, 32, 36 or 40. It sets WL too.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_WL
++	int "WL (clocks)"
++	range 0 63
++	default 0
++	help
++	  Write latency, instead of the one that goes with CL.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_GATE
++	int "Read gate (clocks before CL)"
++	range 0 9
++	default 0
++	help
++	  How long before CL the PHY opens the read gate, normally 5.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TRCD
++	int "tRCD (clocks)"
++	range 0 255
++	default 0
++	help
++	  tRCD to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TRP
++	int "tRP (clocks)"
++	range 0 255
++	default 0
++	help
++	  tRP to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TRAS
++	int "tRAS (clocks)"
++	range 0 255
++	default 0
++	help
++	  tRAS to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TRC
++	int "tRC (clocks)"
++	range 0 255
++	default 0
++	help
++	  tRC to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TRFC
++	int "tRFC (clocks)"
++	range 0 65535
++	default 0
++	help
++	  tRFC to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_CAVREF
++	int "Command and address Vref (register code)"
++	range 0 255
++	default 0
++	help
++	  Command and address Vref to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXVREF
++	int "First write Vref (register code)"
++	range 0 255
++	default 0
++	help
++	  First write Vref to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_SOCODT
++	int "ODT of the SoC given to the DRAM (register code)"
++	range 0 7
++	default 0
++	help
++	  ODT of the SoC given to the DRAM to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXODT
++	int "ODT of the DRAM for writes (register code)"
++	range 0 7
++	default 0
++	help
++	  ODT of the DRAM for writes to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RXDRV
++	int "Drive strength of the DRAM for reads (register code)"
++	range 0 15
++	default 0
++	help
++	  Drive strength of the DRAM for reads to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXPDRV
++	int "Pull-up drive strength for writes (register code)"
++	range 0 7
++	default 0
++	help
++	  Pull-up drive strength for writes to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXNDRV
++	int "Pull-down drive strength for writes (register code)"
++	range 0 7
++	default 0
++	help
++	  Pull-down drive strength for writes to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RXODT
++	int "ODT of the PHY for reads (register code)"
++	range 0 7
++	default 0
++	help
++	  ODT of the PHY for reads to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RXVREF
++	int "First read Vref (register code)"
++	range 0 255
++	default 0
++	help
++	  First read Vref to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RXFIX
++	int "Final read Vref (PHY step)"
++	range 0 15
++	default 0
++	help
++	  Used instead of the step with the widest eye.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_TXFIX
++	int "Final write Vref (MR14, 21 to 36)"
++	range 0 36
++	default 0
++	help
++	  Used instead of the value with the widest eye.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD
++	int "Core supply (mV, 900 to 1160)"
++	range 0 1160
++	default 0
++	help
++	  WARNING: this supply also feeds the CPU cores and the GPU. More than
++	  1050 is above the limit of the SoC and may damage it. Linux lowers
++	  it again unless its device tree has a higher minimum.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD2
++	int "DRAM VDD2 supply (mV, 1060 to 1170)"
++	range 0 1170
++	default 0
++	help
++	  DRAM VDD2 supply to train with. 0 for the one of the driver.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD1
++	int "DRAM VDD1 supply (mV, 1700 to 1950)"
++	range 0 1950
++	default 0
++	help
++	  DRAM VDD1 supply to train with. 0 for the one of the driver.
++
++endmenu
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE
++	def_bool y
++	depends on SPL_SPACEMIT_K1_DDR
++	depends on (SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 0 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 2666 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 2400 && \
++		    SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 2133 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 1333 && \
++		    SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 1200 && SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE != 1066) || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_FP != 2 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_CL != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_WL != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_GATE != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TRCD != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TRP != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TRAS != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TRC != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TRFC != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_CAVREF != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TXVREF != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_SOCODT != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TXODT != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_RXDRV != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TXPDRV != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TXNDRV != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_RXODT != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_RXVREF != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_RXFIX != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_TXFIX != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD2 != 0 || \
++		   SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD1 != 0
++
++config SPL_SPACEMIT_K1_DDR_TUNE
++	def_bool y
++	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE
+diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
+index 9ff0d06b23..191a017f11 100644
+--- a/drivers/ram/spacemit/Makefile
++++ b/drivers/ram/spacemit/Makefile
+@@ -7,3 +7,5 @@ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
+ 	k1_ddr_eye.o \
+ 	k1_ddr_boot.o \
+ 	k1_ddr_spl.o
++
++obj-$(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) += k1_ddr_tune.o
+diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
+index 60edafc1b3..f5aa8a2e3e 100644
+--- a/drivers/ram/spacemit/k1_ddr_boot.c
++++ b/drivers/ram/spacemit/k1_ddr_boot.c
+@@ -6,6 +6,7 @@
+  */
+ #include "k1_ddr_boot.h"
+ #include "k1_ddr_init.h"
++#include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+ #include "k1_ddrt_priv.h"
+ #include "k1_ddrt_regs.h"
+@@ -186,6 +187,8 @@ int k1_ddr_boot(const struct k1_ddr_boot_cfg *cfg,
+ 
+ 	b.hw = k1_ddr_hw_init(cfg, env);
+ 	rep->final_pp = (u8)k1_ddr_final_fp(cfg->data_rate);
++	if (k1_tuned())
++		rep->final_pp = k1_tune.fp;
+ 	k1_log(env, "k1-ddr: %s, cs_num %u, %u MT/s, final fp%u\n",
+ 	       cfg->type == K1_DDR_LPDDR4 ? "LPDDR4" : "LPDDR4X",
+ 	       cfg->cs_num, cfg->data_rate, rep->final_pp);
+@@ -218,6 +221,9 @@ int k1_ddr_boot(const struct k1_ddr_boot_cfg *cfg,
+ 		       rep->mr8);
+ 		return k1_boot_end(&b, rc, K1_STEP_MAP);
+ 	}
++	/* the tuned words are only known for x8 parts */
++	if (k1_tuned() && !g.x8)
++		return k1_boot_end(&b, K1_DDRT_ENOSYS, K1_STEP_MAP);
+ 	if (g.x8) {
+ 		rep->byte_mode = true;
+ 		k1_ddr_mc_reset(&b.hw);
+@@ -235,7 +241,19 @@ int k1_ddr_boot(const struct k1_ddr_boot_cfg *cfg,
+ 
+ 	rc = k1_boot_pass(&b, 0);
+ 	n = k1_ddr_dfc_plan(rep->final_pp, fps);
++	if (k1_tuned()) {
++		/* fp0 and fp2 use PLL1, which is only free while at fp1 */
++		n = 0;
++		if (!(rep->final_pp & 1))
++			fps[n++] = 1;
++		fps[n++] = rep->final_pp;
++	}
+ 	for (u32 i = 0; !rc && i < n; i++) {
++		if (k1_tuned() && i == n - 1) {
++			rc = k1_ddr_tune_pll(&b.hw);
++			if (rc)
++				return k1_boot_end(&b, rc, K1_STEP_PLL);
++		}
+ 		rc = k1_boot_dfc(&b, fps[i]);
+ 		if (rc)
+ 			return k1_boot_end(&b, rc, K1_STEP_DFC);
+diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
+index ed17df86b3..ca093dc678 100644
+--- a/drivers/ram/spacemit/k1_ddr_eye.c
++++ b/drivers/ram/spacemit/k1_ddr_eye.c
+@@ -16,6 +16,7 @@
+  * and MHCR.DE. With D-cache off a short pattern already hits DRAM.
+  */
+ #include "k1_ddr_eye.h"
++#include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+ #include "k1_ddrt_priv.h"
+ #include "k1_ddrt_regs.h"
+@@ -30,6 +31,7 @@
+ #define K1_EYE_RXV_W ((u32)(32))
+ #define K1_EYE_RX_W ((u32)(64))		/* 256 B, delay search */
+ #define K1_EYE_TX_W ((u32)(32))		/* 128 B */
++#define K1_EYE_DMI_W ((u32)(256))		/* 1 KiB, DMI delays */
+ #define K1_EYE_FINE_W ((u32)(1024))		/* 4 KiB, edge confirm */
+ #define K1_EYE_VFY_W ((u32)(2048))		/* 8 KiB */
+ #define K1_EYE_MRW_US ((u32)(1))
+@@ -303,6 +305,12 @@ static u32 k1_eye_train_rx_vref(u32 *mem,
+ 				step_best = step;
+ 			}
+ 		}
++		if (k1_tuned() && k1_tune.rx_vref != K1_TUNE_VREF_AUTO) {
++			step_best = k1_tune.rx_vref;
++			win_best = width[step_best];
++		}
++		if (k1_tuned() && win_best < k1_tune.rx_window)
++			k1_tune.rx_window = win_best;
+ 		best[sub] = step_best;
+ 		k1_eye_set_rx_vref(slice, sub, step_best);
+ 		k1_log(env,
+@@ -337,6 +345,12 @@ static u32 k1_eye_train_tx_vref(u32 *mem,
+ 			step_best = i;
+ 		}
+ 	}
++	if (k1_tuned() && k1_tune.tx_vref != K1_TUNE_VREF_AUTO) {
++		step_best = k1_tune.tx_vref - K1_TX_VREF_SEED0;
++		win_best = width[step_best];
++	}
++	if (k1_tuned())
++		k1_tune.tx_window = win_best;
+ 	mr14 = K1_TX_VREF_SEED0 + step_best;
+ 	k1_eye_set_mr14(ddr, cs_num, mr14, env);
+ 	k1_log(env,
+@@ -381,6 +395,42 @@ static void k1_eye_train_wl(u32 *mem, const struct k1_ddrt_env *env,
+ 	       width[0], width[1], width[2], width[3]);
+ }
+ 
++/*
++ * The DMI line has the DBI flag of reads and the mask of partial writes. Other
++ * data is written first in the TX case, as a write that is masked by mistake
++ * would leave the right data in place.
++ */
++static void k1_eye_train_dmi(u32 *mem, const struct k1_ddrt_env *env,
++			     uintptr_t ddr, u32 fp, u32 cs, bool tx)
++{
++	const u32 reg = tx ? K1_BYTE_TX_DM : K1_BYTE_RX_DM;
++	const u32 mask = tx ? K1_TX_DLY_MASK : K1_RX_DLY_MASK;
++	u8 pass[64];
++
++	k1_eye_fill(mem, K1_EYE_DMI_W, 0);
++	for (u32 b = 0; b < K1_N_BYTES; b++) {
++		const uintptr_t a = k1_eye_lane(ddr, fp, cs, b, reg, 0);
++		const u32 save = k1_r32(a);
++		u32 w;
++		int lo;
++
++		for (u32 c = 0; c <= mask; c++) {
++			k1_rmw32(a, ~mask, c);
++			if (tx) {
++				k1_eye_fill(mem, K1_EYE_DMI_W, 7);
++				k1_eye_fill(mem, K1_EYE_DMI_W, 0);
++			}
++			pass[c] = !k1_eye_bad(mem, K1_EYE_DMI_W, 0);
++		}
++		w = k1_eye_window(pass, mask + 1, &lo);
++		k1_w32(a, save);
++		if (w)
++			k1_rmw32(a, ~mask, (u32)lo + w / 2);
++		k1_log(env, "indep: fp%u cs%u %s b%u dmi was %u window %d+%u\n",
++		       fp, cs, tx ? "tx" : "rx", b, save & mask, lo, w);
++	}
++}
++
+ static u32 k1_eye_train_rank(u32 *mem,
+ 			     const struct k1_ddrt_env *env, uintptr_t ddr,
+ 				  u32 fp, u32 cs)
+@@ -392,9 +442,13 @@ static u32 k1_eye_train_rank(u32 *mem,
+ 	for (u32 b = 0; b < K1_N_BYTES; b++)
+ 		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "rx", K1_BYTE_RX_DQ,
+ 				  K1_RX_DLY_MASK, 32, K1_EYE_RX_W, false);
++	if (k1_tuned() && k1_tune.dmi)
++		k1_eye_train_dmi(mem, env, ddr, fp, cs, false);
+ 	for (u32 b = 0; b < K1_N_BYTES; b++)
+ 		k1_eye_train_byte(mem, env, ddr, fp, cs, b, "tx", K1_BYTE_TX_DQ,
+ 				  K1_TX_DLY_MASK, 48, K1_EYE_TX_W, true);
++	if (k1_tuned() && k1_tune.dmi)
++		k1_eye_train_dmi(mem, env, ddr, fp, cs, true);
+ 	for (u32 s = 1; s <= 3; s++) {
+ 		k1_eye_fill(mem, K1_EYE_VFY_W, s);
+ 		bad += k1_eye_bad(mem, K1_EYE_VFY_W, s);
+diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
+index 28b1b479e9..8108394c9d 100644
+--- a/drivers/ram/spacemit/k1_ddr_init.c
++++ b/drivers/ram/spacemit/k1_ddr_init.c
+@@ -6,6 +6,7 @@
+  * table and hardware DFC (30), byte-mode re-init (31).
+  */
+ #include "k1_ddr_init.h"
++#include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+ #include "k1_ddrt_priv.h"
+ #include "k1_ddrt_regs.h"
+@@ -67,7 +68,7 @@ static u32 k1_cs_field(const struct k1_ddr_hw *hw)
+ struct k1_ddr_hw k1_ddr_hw_init(const struct k1_ddr_boot_cfg *cfg,
+ 				const struct k1_ddrt_env *env)
+ {
+-	return (struct k1_ddr_hw){
++	struct k1_ddr_hw hw = {
+ 		.ddr = cfg->ddr,
+ 		.phy = cfg->ddr + K1_PHY_OFF,
+ 		.pmu = cfg->pmu,
+@@ -78,6 +79,10 @@ struct k1_ddr_hw k1_ddr_hw_init(const struct k1_ddr_boot_cfg *cfg,
+ 		.io = cfg->type == K1_DDR_LPDDR4 ? &k1_io_lpddr4 : &k1_io_lpddr4x,
+ 		.env = env,
+ 	};
++
++	if (k1_tuned())
++		hw.io = &k1_tune.io;
++	return hw;
+ }
+ 
+ int k1_ddr_pll_init(const struct k1_ddr_hw *hw, u32 data_rate,
+@@ -226,6 +231,8 @@ static int k1_mc_program(const struct k1_ddr_hw *hw, bool x8)
+ 	k1_rmw32(k1_mc(hw, K1_MC_PI_CFG), ~0u, 0u << K1_PI_CFG_SEL_SHIFT);
+ 	for (size_t i = 0; i < 3; i++)
+ 		k1_w32(k1_mc(hw, k1_mc_refresh[i].off), k1_mc_refresh[i].val);
++	if (k1_tuned())
++		k1_ddr_tune_globals(hw);
+ 	return K1_DDRT_OK;
+ }
+ 
+@@ -494,6 +501,10 @@ void k1_ddr_dfc_table_load(const struct k1_ddr_hw *hw, bool mr21)
+ 			const u32 off = k1_dfc_snap_bank[i];
+ 			u32 v = k1_r32(k1_mc(hw, off));
+ 
++			/* fp0 is live: k1_ddr_tune_pll() writes its bank */
++			if (k1_tuned() && n == k1_tune.fp &&
++			    k1_ddr_tune_word(off, &v) && n)
++				k1_w32(k1_mc(hw, off), v);
+ 			/* the table keeps [31:30] only */
+ 			if (off == K1_MC_FREQ)
+ 				v &= ~K1_FREQ_SEL_MASK;
+diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
+index 261d4a4e81..b714994368 100644
+--- a/drivers/ram/spacemit/k1_ddr_spl.c
++++ b/drivers/ram/spacemit/k1_ddr_spl.c
+@@ -10,14 +10,29 @@
+ #include <linux/build_bug.h>
+ #include "k1_ddr_boot.h"
+ #include "k1_ddr_eye.h"
++#include "k1_ddr_init.h"
++#include "k1_ddr_tune.h"
+ #include "k1_ddrt_io.h"
+ 
+-#define K1_OVERRIDE	CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
+-static_assert(K1_OVERRIDE == 0 || K1_OVERRIDE == 2666 ||
+-	      K1_OVERRIDE == 2400 || K1_OVERRIDE == 2133 ||
+-	      K1_OVERRIDE == 1333 || K1_OVERRIDE == 1200 ||
+-	      K1_OVERRIDE == 1066,
+-	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE is not a supported rate");
++#define K1_OVERRIDE(name)	CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_##name
++
++static_assert(K1_OVERRIDE(RATE) == 0 || K1_OVERRIDE(RATE) >= 700,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE is too low");
++static_assert(K1_OVERRIDE(CL) == 0 || K1_OVERRIDE(CL) == 10 ||
++	      K1_OVERRIDE(CL) == 16 || K1_OVERRIDE(CL) == 22 ||
++	      K1_OVERRIDE(CL) == 26 || K1_OVERRIDE(CL) == 32 ||
++	      K1_OVERRIDE(CL) == 36 || K1_OVERRIDE(CL) == 40,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_CL is not a CL of a x8 part");
++static_assert(K1_OVERRIDE(WL) == 0 || K1_OVERRIDE(WL) >= 4,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_WL is too low");
++static_assert(K1_OVERRIDE(TXFIX) == 0 || K1_OVERRIDE(TXFIX) >= 21,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_TXFIX is too low");
++static_assert(K1_OVERRIDE(VDD) == 0 || K1_OVERRIDE(VDD) >= 900,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD is too low");
++static_assert(K1_OVERRIDE(VDD2) == 0 || K1_OVERRIDE(VDD2) >= 1060,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD2 is too low");
++static_assert(K1_OVERRIDE(VDD1) == 0 || K1_OVERRIDE(VDD1) >= 1700,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_VDD1 is too low");
+ 
+ #define K1_DDR_BASE	0xc0000000UL
+ #define K1_PMU_BASE	0xd4282800UL
+@@ -85,6 +100,9 @@ static void k1_spl_timings(const struct k1_spl_obs *o)
+ 	/* same MR2 code: RL 14 and 24 are 16 and 26 with byte-mode latencies */
+ 	if (o->mr0 & K1_MR0_X8_LAT)
+ 		cl += 2;
++	/* not all the values of the configuration have a fixed difference */
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) && k1_tune.rate)
++		cl = k1_tune.cl;
+ 	log_info("k1-ddr: timings: CL%u WL%u tRCD%u tRP%u tRAS%u tRC%u (clocks at %u MHz)\n",
+ 		 cl, (lat >> 8) & 0xff, (ras >> 8) & 0xff, rp & 0xff,
+ 		 ras & 0xff, (ras >> 16) & 0xff, o->data_rate / 2);
+@@ -143,7 +161,7 @@ static int k1_spl_after(void *ctx, const struct k1_ddr_boot_cfg *cfg,
+ static u32 k1_spl_rate(u32 eeprom_rate)
+ {
+ 	static const u16 rates[] = { 2666, 2400, 2133, 1333, 1200, 1066 };
+-	const u32 want = K1_OVERRIDE ? K1_OVERRIDE : eeprom_rate;
++	const u32 want = K1_OVERRIDE(RATE) ? K1_OVERRIDE(RATE) : eeprom_rate;
+ 	u32 rate = 1066;
+ 
+ 	if (!want)
+@@ -161,6 +179,60 @@ static u32 k1_spl_rate(u32 eeprom_rate)
+ 	return rate;
+ }
+ 
++/* train with the values of the configuration, once */
++static int k1_spl_override(struct k1_spl_obs *o, struct k1_ddr_boot_cfg *cfg,
++			   struct k1_ddr_boot_report *rep, u32 eeprom_rate)
++{
++#define K1_SET(name)	{ K1_TUNE_##name, K1_OVERRIDE(name) }
++	static const struct {
++		u16 id;
++		u16 val;
++	} values[] = {
++		K1_SET(VDD), K1_SET(VDD2), K1_SET(VDD1), K1_SET(CL), K1_SET(WL),
++		K1_SET(GATE), K1_SET(TRCD), K1_SET(TRP), K1_SET(TRAS),
++		K1_SET(TRC), K1_SET(TRFC), K1_SET(CAVREF), K1_SET(TXVREF),
++		K1_SET(SOCODT), K1_SET(TXODT), K1_SET(RXDRV), K1_SET(TXPDRV),
++		K1_SET(TXNDRV), K1_SET(RXODT), K1_SET(RXVREF), K1_SET(RXFIX),
++		K1_SET(TXFIX),
++	};
++	const bool volt = K1_OVERRIDE(VDD) || K1_OVERRIDE(VDD2) ||
++			  K1_OVERRIDE(VDD1);
++	const u32 rate = K1_OVERRIDE(RATE) ? K1_OVERRIDE(RATE) :
++			 eeprom_rate ? eeprom_rate : 2666;
++	const struct k1_ddr_hw hw = k1_ddr_hw_init(cfg, o->env);
++	struct k1_ddr_boot_cfg run = *cfg;
++	int rc = 0;
++
++	run.on_pass = NULL;
++	k1_ddr_tune_reset(cfg->type);
++	k1_ddr_tune_set(K1_TUNE_RATE, rate);
++	k1_ddr_tune_set(K1_TUNE_FP, K1_OVERRIDE(FP));
++	for (u32 i = 0; i < ARRAY_SIZE(values); i++)
++		if (values[i].val)
++			k1_ddr_tune_set(values[i].id, values[i].val);
++	log_info("k1-ddr: training requested at %u MT/s (fp%u), with values of the configuration\n",
++		 rate, K1_OVERRIDE(FP));
++
++	if (volt)
++		rc = k1_ddr_tune_volt(k1_tune.rail_mv);
++	if (!rc)
++		rc = k1_ddr_tune_train(&run, o->env, true, rep);
++	k1_spl_report(o);
++	if (!rc) {
++		o->data_rate = rate;
++		cfg->data_rate = rate;
++		return 0;
++	}
++
++	log_warning("k1-ddr: training at %u MT/s (fp%u) failed! (%s, rc=%d) Retrying with the values of the driver\n",
++		    rate, K1_OVERRIDE(FP), k1_ddr_step_name(rep->fail_step), rc);
++	if (volt && k1_ddr_tune_volt_normal())
++		log_warning("k1-ddr: the voltages are not the normal ones\n");
++	k1_ddr_tune_reset(cfg->type);
++	k1_ddr_mc_reset(&hw);
++	return rc;
++}
++
+ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+ {
+ 	const enum k1_ddr_type type =
+@@ -190,6 +262,10 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+ 	};
+ 	int rc;
+ 
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) &&
++	    !k1_spl_override(&obs, &cfg, &rep, data_rate))
++		goto done;
++
+ 	data_rate = k1_spl_rate(data_rate);
+ 	obs.data_rate = data_rate;
+ 	obs.asked_rate = data_rate;
+@@ -209,6 +285,7 @@ int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
+ 		return rc;
+ 	}
+ 
++done:
+ 	log_info("k1-ddr: training successful! running at %u MT/s (fp%u)\n",
+ 		 cfg.data_rate, rep.final_pp);
+ 	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS))
+diff --git a/drivers/ram/spacemit/k1_ddr_tune.c b/drivers/ram/spacemit/k1_ddr_tune.c
+new file mode 100644
+index 0000000000..937880f65c
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_tune.c
+@@ -0,0 +1,550 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Copyright (C) 2026 Thalles Campagnani */
++/*
++ * Training with values that are not in the tables of the driver: PLL and
++ * timing words for any data rate, supply voltages and a memory check.
++ */
++#include <dm.h>
++#include <stdio.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <power/pmic.h>
++#include <power/spacemit_p1.h>
++#include "k1_ddr_eye.h"
++#include "k1_ddr_tune.h"
++#include "k1_ddrt_io.h"
++#include "k1_ddrt_priv.h"
++#include "k1_ddrt_regs.h"
++
++#define K1_TUNE_REF_FP		2	/* the words of 2666 MT/s */
++#define K1_TUNE_REF_RATE	8000	/* 3 * 2666.67 */
++
++/* PLL output in MT/s = 48 * (CTL2[7:0] + signed CTL1[20:0] / 2^19) */
++#define K1_TUNE_PLL_REF		48
++#define K1_TUNE_PLL_FRAC	19
++#define K1_TUNE_PLL_CTL1	0x20200000
++#define K1_TUNE_PLL_CTL2	0x50dd0000
++
++#define K1_CLKSEL_ON_PLL1	BIT(6)
++#define K1_CLKSEL_PLL2_LOCK	BIT(16)
++#define K1_CLKSEL_PLL1_LOCK	BIT(17)
++#define K1_TUNE_LOCK_US		1000
++#define K1_TUNE_PLL_SETTLE_US	50
++
++#define K1_MC_LATENCY		0x300	/* [7:0] RL, [15:8] WL */
++#define K1_MC_READ_GAP		0x3b4
++#define K1_MC_READ_LAT		0x3b8
++#define K1_MC_GATE		0x13e4	/* [31:24] read gate, [15:8] WL - 4 */
++#define K1_MC_3FC		0x3fc	/* meaning not known */
++#define K1_MC_TRFC		0x394	/* [15:0] tRFCab, [23:16] half of it */
++#define K1_TRFC_FIXED		0x80000000
++#define K1_TRFC_REF		337
++#define K1_READ_GAP_FIXED	0x08000000
++#define K1_READ_LAT_REF		14
++#define K1_TUNE_LONG_CL		32	/* the read words follow the rate from here */
++
++#define K1_RAIL_BASE_MV		500
++#define K1_RAIL_SLEW_MV		50
++#define K1_RAIL_SETTLE_MS	20
++
++/*
++ * Supplies of the DRAM and of the core, which also feeds the DDR PHY and PLL,
++ * as all the K1 reference boards connect them to the P1 PMIC. A board that
++ * has something else there reads outside of this range and is left alone.
++ */
++static const struct k1_tune_rail {
++	char name[5];
++	u8 reg;
++	u8 mask;
++	u8 sel0;	/* code of K1_RAIL_BASE_MV */
++	u8 step;	/* mV */
++	u16 min;	/* mV */
++	u16 max;
++	u16 normal;
++} k1_tune_rails[K1_TUNE_N_RAIL] = {
++	{ "vdd", P1_BUCK_VSEL(1), BUCK_VSEL_MASK, 0, 5, 900, 1160, 900 },
++	{ "vdd2", P1_BUCK_VSEL(6), BUCK_VSEL_MASK, 0, 5, 1060, 1170, 1100 },
++	{ "vdd1", P1_DLDO_VOLT(4), DLDO_VSEL_MASK, 0xb, 25, 1700, 1950, 1800 },
++};
++
++/* .bss is cleared after the DDR initialization, and is only 1 KiB */
++struct k1_ddr_tune k1_tune __section(".data");
++
++/*
++ * Fields of each word of a timing bank that are a time, as opposed to a
++ * number of clocks fixed by the data rate or by CL and WL.
++ */
++static const struct {
++	u16 off;
++	u8 bytes;	/* one bit for each 8-bit field */
++	u8 halves;	/* one bit for each 16-bit field */
++} k1_tune_times[] = {
++	{ 0x38c, 0x4, 0 }, { 0x390, 0xd, 0 }, { 0x398, 0, 0x3 },
++	{ 0x39c, 0x7, 0 }, { 0x3a0, 0xf, 0 }, { 0x3a8, 0x1, 0 },
++	{ 0x3ac, 0xf, 0 }, { 0x3b0, 0xf, 0 },
++};
++
++/* clocks of a 2666 MT/s setting for the same time at the tuned rate */
++static u32 k1_tune_scale(u32 clk)
++{
++	return DIV_ROUND_UP(clk * 3 * k1_tune.rate, K1_TUNE_REF_RATE);
++}
++
++enum k1_tune_kind {
++	K1_TUNE_UNKNOWN,
++	K1_TUNE_BANK,		/* one word per frequency point */
++	K1_TUNE_GLOBAL,
++};
++
++static enum k1_tune_kind k1_tune_kind(u32 off)
++{
++	for (u32 i = 0; i < K1_N_MC_TIMING; i++)
++		if (k1_mc_timing[i].off == off)
++			return K1_TUNE_BANK;
++	for (u32 i = 0; i < K1_N_MC_GLOBALS; i++)
++		if (k1_mc_globals[i].off == off)
++			return K1_TUNE_GLOBAL;
++	for (u32 i = 0; i < ARRAY_SIZE(k1_mc_refresh); i++)
++		if (k1_mc_refresh[i].off == off)
++			return K1_TUNE_GLOBAL;
++	return K1_TUNE_UNKNOWN;
++}
++
++static u32 k1_tune_times_scale(u32 off, u32 w)
++{
++	for (u32 i = 0; i < ARRAY_SIZE(k1_tune_times); i++) {
++		if (k1_tune_times[i].off != off)
++			continue;
++		for (u32 b = 0; b < 4; b++) {
++			const u32 mask = 0xffU << (b * 8);
++
++			if (k1_tune_times[i].bytes & BIT(b))
++				w = (w & ~mask) |
++				    k1_tune_scale((w & mask) >> (b * 8)) << (b * 8);
++		}
++		for (u32 h = 0; h < 2; h++) {
++			const u32 mask = 0xffffU << (h * 16);
++
++			if (k1_tune_times[i].halves & BIT(h))
++				w = (w & ~mask) |
++				    k1_tune_scale((w & mask) >> (h * 16)) << (h * 16);
++		}
++	}
++	return w;
++}
++
++/* the 2666 MT/s word of a x8 part, with the same times at the tuned rate */
++static bool k1_tune_scaled_word(u32 off, u32 *v)
++{
++	const u32 wl = k1_tune.wl_fix ? k1_tune.wl_fix : k1_tune.wl;
++	const u32 rfc = k1_tune_scale(K1_TRFC_REF);
++	const u32 lat = k1_tune_scale(K1_READ_LAT_REF);
++	bool found = false;
++
++	switch (off) {
++	case K1_MC_3FC:
++	case K1_MC_PI_RD_CFG:
++		return false;
++	case K1_MC_TRFC:
++		/* the 8-bit field is full above 4030 MT/s */
++		*v = K1_TRFC_FIXED | min(DIV_ROUND_UP(rfc, 2), 255U) << 16 | rfc;
++		return true;
++	case K1_MC_LATENCY:
++		*v = wl << 8 | k1_tune.rl;
++		return true;
++	case K1_MC_GATE:
++		*v = (k1_tune.cl - k1_tune.gate) << 24 | (wl - 4) << 8 | 2;
++		return true;
++	case K1_MC_READ_GAP:
++		if (k1_tune.cl < K1_TUNE_LONG_CL)
++			break;
++		*v = K1_READ_GAP_FIXED | (lat + 2) << 8;
++		return true;
++	case K1_MC_READ_LAT:
++		if (k1_tune.cl < K1_TUNE_LONG_CL)
++			break;
++		*v = lat << 8;
++		return true;
++	}
++	for (u32 i = 0; i < K1_N_MC_TIMING; i++) {
++		if (k1_mc_timing[i].off == off && !k1_mc_timing[i].io) {
++			*v = k1_mc_timing[i].fp[K1_TUNE_REF_FP];
++			found = true;
++		}
++	}
++	for (u32 i = 0; found && i < K1_N_X8_OVERLAY; i++)
++		if (k1_mc_x8_overlay[i].off == off)
++			*v = k1_mc_x8_overlay[i].fp[K1_TUNE_REF_FP];
++	if (found)
++		*v = k1_tune_times_scale(off, *v);
++	return found;
++}
++
++bool k1_ddr_tune_word(u32 off, u32 *v)
++{
++	bool changed = k1_tune_scaled_word(off, v);
++
++	for (u32 i = 0; i < k1_tune.n_field; i++) {
++		const struct k1_ddr_tune_field *f = &k1_tune.field[i];
++
++		if (f->off == off) {
++			*v = (*v & ~f->mask) | f->val;
++			changed = true;
++		}
++	}
++	return changed;
++}
++
++void k1_ddr_tune_globals(const struct k1_ddr_hw *hw)
++{
++	for (u32 i = 0; i < k1_tune.n_field; i++) {
++		const struct k1_ddr_tune_field *f = &k1_tune.field[i];
++
++		if (k1_tune_kind(f->off) == K1_TUNE_GLOBAL)
++			k1_rmw32(hw->ddr + f->off, ~f->mask, f->val);
++	}
++}
++
++/* fp0 is live when the DFC table is filled, so its bank is written here */
++static void k1_tune_bank0(const struct k1_ddr_hw *hw)
++{
++	const u32 freq = k1_r32(hw->ddr + K1_MC_FREQ);
++
++	k1_w32(hw->ddr + K1_MC_FREQ, (freq & ~K1_FREQ_FP_MASK) |
++	       (k1_freq_bank(0) & K1_FREQ_FP_MASK));
++	for (u32 i = 0; i < K1_N_MC_TIMING; i++) {
++		const uintptr_t a = hw->ddr + k1_mc_timing[i].off;
++		u32 v = k1_r32(a);
++
++		if (k1_ddr_tune_word(k1_mc_timing[i].off, &v))
++			k1_w32(a, v);
++	}
++	k1_w32(hw->ddr + K1_MC_FREQ, freq);
++}
++
++int k1_ddr_tune_pll(const struct k1_ddr_hw *hw)
++{
++	/* highest output of each VCO band */
++	static const struct {
++		u16 max;
++		u8 band;
++	} bands[] = {
++		{ 1890, 0x61 }, { 2066, 0x62 }, { 2266, 0x63 }, { 2550, 0x64 },
++		{ 2750, 0x65 }, { 3080, 0x66 }, { U16_MAX, 0x67 },
++	};
++	const bool pll2 = k1_tune.fp & 1;
++	const u32 en = pll2 ? K1_CLKSEL_PLL2_EN : K1_CLKSEL_PLL1_EN;
++	const u32 lock = pll2 ? K1_CLKSEL_PLL2_LOCK : K1_CLKSEL_PLL1_LOCK;
++	const uintptr_t clksel = hw->pmu + K1_PMU_CLKSEL;
++	/* fp0 and fp1 run at half of the PLL output */
++	const u32 out = k1_tune.fp < 2 ? 2 * k1_tune.rate : k1_tune.rate;
++	const u64 mul = (((u64)out << K1_TUNE_PLL_FRAC) + K1_TUNE_PLL_REF / 2) /
++			K1_TUNE_PLL_REF;
++	const u32 n = (mul + BIT(K1_TUNE_PLL_FRAC - 1)) >> K1_TUNE_PLL_FRAC;
++	const u32 frac = (u32)(mul - ((u64)n << K1_TUNE_PLL_FRAC)) & GENMASK(20, 0);
++	u32 b = 0, v = 0;
++	int rc;
++
++	/* never the PLL that the DRAM runs from */
++	if (!!(k1_r32(clksel) & K1_CLKSEL_ON_PLL1) != pll2)
++		return K1_DDRT_EINVAL;
++	if (!k1_tune.fp)
++		k1_tune_bank0(hw);
++	while (out > bands[b].max)
++		b++;
++
++	k1_rmw32(clksel, ~en, 0);
++	/* some leave the lock bit set, so a timeout is not an error */
++	if (k1_wait(hw->env, clksel, lock, 0, 100, &v))
++		k1_log(hw->env, "k1-ddr: PLL%u lock bit still set\n", pll2 + 1);
++	k1_w32(hw->pmu + (pll2 ? K1_PMU_PLL2_CTL1 : K1_PMU_PLL1_CTL1),
++	       K1_TUNE_PLL_CTL1 | frac);
++	k1_w32(hw->pmu + (pll2 ? K1_PMU_PLL2_CTL2 : K1_PMU_PLL1_CTL2),
++	       K1_TUNE_PLL_CTL2 | bands[b].band << 8 | n);
++	k1_rmw32(clksel, ~0u, en);
++	rc = k1_wait(hw->env, clksel, K1_CLKSEL_LOCK, K1_CLKSEL_LOCK,
++		     K1_TUNE_LOCK_US, &v);
++	k1_udelay(hw->env, K1_TUNE_PLL_SETTLE_US);
++	return rc;
++}
++
++static bool k1_tune_cl(u32 cl)
++{
++	static const struct {
++		u8 cl;		/* x8 */
++		u8 rl;		/* x16 */
++		u8 wl;
++	} lat[] = {
++		{ 10, 10, 6 }, { 16, 14, 8 }, { 22, 20, 10 }, { 26, 24, 12 },
++		{ 32, 28, 14 }, { 36, 32, 16 }, { 40, 36, 18 },
++	};
++
++	for (u32 i = 0; i < ARRAY_SIZE(lat); i++) {
++		if (lat[i].cl != cl)
++			continue;
++		k1_tune.cl = cl;
++		k1_tune.rl = lat[i].rl;
++		k1_tune.wl = lat[i].wl;
++		return true;
++	}
++	return false;
++}
++
++bool k1_ddr_tune_field(u32 off, u32 hi, u32 lo, u32 val)
++{
++	u32 mask;
++
++	if (hi > 31 || lo > hi || k1_tune.n_field >= K1_TUNE_N_FIELD ||
++	    k1_tune_kind(off) == K1_TUNE_UNKNOWN)
++		return false;
++	mask = GENMASK(hi, lo);
++	if (val > mask >> lo)
++		return false;
++	k1_tune.field[k1_tune.n_field++] = (struct k1_ddr_tune_field){
++		.off = off,
++		.mask = mask,
++		.val = val << lo,
++	};
++	return true;
++}
++
++void k1_ddr_tune_reset(enum k1_ddr_type type)
++{
++	k1_tune = (struct k1_ddr_tune){
++		.dmi = true,
++		.fp = 2,
++		.gate = 5,
++		.rx_vref = K1_TUNE_VREF_AUTO,
++		.tx_vref = K1_TUNE_VREF_AUTO,
++		.mem_mib = 1,
++		.io = type == K1_DDR_LPDDR4 ? k1_io_lpddr4 : k1_io_lpddr4x,
++	};
++	k1_tune_cl(26);
++}
++
++bool k1_ddr_tune_set(enum k1_tune_id id, u32 v)
++{
++	struct k1_io_cfg *io = &k1_tune.io;
++
++	switch (id) {
++	case K1_TUNE_RATE:
++		k1_tune.rate = v;
++		break;
++	case K1_TUNE_VDD:
++	case K1_TUNE_VDD2:
++	case K1_TUNE_VDD1:
++		k1_tune.rail_mv[id - K1_TUNE_VDD] = v;
++		break;
++	case K1_TUNE_CL:
++		return k1_tune_cl(v);
++	case K1_TUNE_WL:
++		k1_tune.wl_fix = v;
++		break;
++	case K1_TUNE_GATE:
++		k1_tune.gate = v;
++		break;
++	case K1_TUNE_TRCD:
++		return k1_ddr_tune_field(0x3ac, 15, 8, v);
++	case K1_TUNE_TRP:
++		return k1_ddr_tune_field(0x3b0, 7, 0, v);
++	case K1_TUNE_TRAS:
++		return k1_ddr_tune_field(0x3ac, 7, 0, v);
++	case K1_TUNE_TRC:
++		return k1_ddr_tune_field(0x3ac, 23, 16, v);
++	case K1_TUNE_TRFC:
++		return k1_ddr_tune_field(0x394, 15, 0, v) &&
++		       k1_ddr_tune_field(0x394, 23, 16,
++					 min(DIV_ROUND_UP(v, 2), 255U));
++	case K1_TUNE_CAVREF:
++		io->ca_vref = v;
++		break;
++	case K1_TUNE_TXVREF:
++		io->tx_vref = v;
++		break;
++	case K1_TUNE_SOCODT:
++		io->soc_odt = v;
++		break;
++	case K1_TUNE_TXODT:
++		io->tx_odt = v;
++		break;
++	case K1_TUNE_RXDRV:
++		io->rx_drv = v;
++		break;
++	case K1_TUNE_TXPDRV:
++		io->tx_pdrv = v;
++		break;
++	case K1_TUNE_TXNDRV:
++		io->tx_ndrv = v;
++		break;
++	case K1_TUNE_RXODT:
++		io->rx_odt = v;
++		break;
++	case K1_TUNE_RXVREF:
++		io->rx_vref = v;
++		break;
++	case K1_TUNE_RXFIX:
++		k1_tune.rx_vref = v;
++		break;
++	case K1_TUNE_TXFIX:
++		k1_tune.tx_vref = v;
++		break;
++	case K1_TUNE_FP:
++		k1_tune.fp = v;
++		break;
++	case K1_TUNE_RXPUCAL:
++		io->rx_pu_cal = v;
++		break;
++	case K1_TUNE_DMI:
++		k1_tune.dmi = v;
++		break;
++	case K1_TUNE_MEM:
++		k1_tune.mem_mib = v;
++		break;
++	default:
++		return false;
++	}
++	return true;
++}
++
++/* 0 if the PMIC does not answer */
++static u32 k1_rail_get(struct udevice *pmic, const struct k1_tune_rail *r)
++{
++	const int v = pmic_reg_read(pmic, r->reg);
++
++	if (v < 0 || (v & r->mask) < r->sel0)
++		return 0;
++	return K1_RAIL_BASE_MV + ((v & r->mask) - r->sel0) * r->step;
++}
++
++/* in small steps, each one read back */
++static int k1_rail_set(struct udevice *pmic, const struct k1_tune_rail *r,
++		       u32 mv)
++{
++	u32 now = k1_rail_get(pmic, r);
++
++	mv -= (mv - K1_RAIL_BASE_MV) % r->step;
++	if (now < r->min || now > r->max)
++		return -ENODEV;
++	while (now != mv) {
++		const u32 next = mv > now ? min(now + K1_RAIL_SLEW_MV, mv) :
++					    max(now - K1_RAIL_SLEW_MV, mv);
++		const u32 sel = (next - K1_RAIL_BASE_MV) / r->step + r->sel0;
++		int ret;
++
++		ret = pmic_clrsetbits(pmic, r->reg, r->mask, sel);
++		if (ret < 0)
++			return ret;
++		mdelay(K1_RAIL_SETTLE_MS);
++		if (k1_rail_get(pmic, r) != next)
++			return -EIO;
++		now = next;
++	}
++	return 0;
++}
++
++int k1_ddr_tune_volt(const u16 mv[K1_TUNE_N_RAIL])
++{
++	struct udevice *pmic;
++	int ret;
++
++	ret = uclass_get_device(UCLASS_PMIC, 0, &pmic);
++	if (ret) {
++		printf("k1-ddr: no PMIC (%d)\n", ret);
++		return mv[0] || mv[1] || mv[2] ? ret : 0;
++	}
++	for (u32 i = 0; i < K1_TUNE_N_RAIL; i++) {
++		const struct k1_tune_rail *r = &k1_tune_rails[i];
++
++		ret = mv[i] ? k1_rail_set(pmic, r, mv[i]) : 0;
++		if (ret) {
++			printf("k1-ddr: %s not set to %u mV (%d)\n", r->name,
++			       mv[i], ret);
++			return ret;
++		}
++	}
++	printf("k1-ddr: vdd %u mV, vdd2 %u mV, vdd1 %u mV\n",
++	       k1_rail_get(pmic, &k1_tune_rails[0]),
++	       k1_rail_get(pmic, &k1_tune_rails[1]),
++	       k1_rail_get(pmic, &k1_tune_rails[2]));
++	return 0;
++}
++
++int k1_ddr_tune_volt_normal(void)
++{
++	u16 mv[K1_TUNE_N_RAIL];
++
++	for (u32 i = 0; i < K1_TUNE_N_RAIL; i++)
++		mv[i] = k1_tune_rails[i].normal;
++	return k1_ddr_tune_volt(mv);
++}
++
++/* data that depends on the address, then its inverse, in all the ranks */
++static u64 k1_tune_pattern(uintptr_t a, u64 inv)
++{
++	return (a * 0x9e3779b97f4a7c15ULL) ^ inv;
++}
++
++/* wrong 64-bit words */
++static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
++{
++	/* a rank may have the hole of the CPU map in the middle */
++	const u32 mib = min((u32)k1_tune.mem_mib, size_mb / cfg->cs_num / 4);
++	const u32 n = mib << 17;
++	uintptr_t base[2];
++	u32 bad = 0;
++
++	base[0] = k1_eye_cs1_cpu(0, 0);
++	base[1] = k1_eye_cs1_cpu(k1_r32(cfg->ddr + K1_MC_CS1_HI),
++				 k1_r32(cfg->ddr + K1_MC_CS1_MAP));
++	for (u32 pass = 0; pass < 2; pass++) {
++		const u64 inv = pass ? ~0ULL : 0;
++
++		for (u32 cs = 0; cs < cfg->cs_num; cs++) {
++			for (u32 i = 0; i < n; i++) {
++				const uintptr_t a = base[cs] + i * 8UL;
++
++				writeq_relaxed(k1_tune_pattern(a, inv),
++					       (void *)a);
++			}
++		}
++		k1_io_fence();
++		for (u32 cs = 0; cs < cfg->cs_num; cs++) {
++			for (u32 i = 0; i < n; i++) {
++				const uintptr_t a = base[cs] + i * 8UL;
++
++				bad += readq_relaxed((void *)a) !=
++				       k1_tune_pattern(a, inv);
++			}
++		}
++	}
++	printf("k1-ddr: memory: %u MiB in each rank, %u wrong words\n", mib, bad);
++	return bad;
++}
++
++int k1_ddr_tune_train(const struct k1_ddr_boot_cfg *cfg,
++		      const struct k1_ddrt_env *env, bool tuned,
++		      struct k1_ddr_boot_report *rep)
++{
++	const struct k1_ddr_hw hw = k1_ddr_hw_init(cfg, env);
++	struct k1_ddr_boot_cfg run = *cfg;
++	int rc;
++
++	if (tuned)
++		run.data_rate = K1_TUNE_BASE_RATE;
++	k1_tune.rx_window = 32;
++	k1_tune.active = tuned;
++	rc = k1_ddr_boot(&run, env, rep);
++	if (!rc) {
++		rc = k1_ddr_eye_measure(cfg->ddr, cfg->cs_num, rep->final_pp,
++					env);
++		/* the check of MR14 undoes it */
++		k1_ddr_mr21_16g(&hw, rep->size_mb);
++		if (rc)
++			printf("k1-ddr: eye centering failed (%d)\n", rc);
++	}
++	k1_tune.active = false;
++	if (!rc && k1_tune_mem(cfg, rep->size_mb))
++		rc = K1_DDRT_EIO;
++	return rc;
++}
+diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
+new file mode 100644
+index 0000000000..80a16813e6
+--- /dev/null
++++ b/drivers/ram/spacemit/k1_ddr_tune.h
+@@ -0,0 +1,123 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Copyright (C) 2026 Thalles Campagnani */
++/*
++ * Training with values that replace the ones of the driver, given at build
++ * time (CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_*). Without any k1_tuned() is
++ * always false, and the compiler drops every use of them.
++ */
++#ifndef K1_DDR_TUNE_H
++#define K1_DDR_TUNE_H
++
++#include <linux/kconfig.h>
++#include "k1_ddr_init.h"
++
++#define K1_TUNE_BASE_RATE	2400	/* until the change to the tuned point */
++#define K1_TUNE_N_FIELD		24
++#define K1_TUNE_N_RAIL		3
++#define K1_TUNE_VREF_AUTO	0xff
++
++enum k1_tune_id {
++	K1_TUNE_RATE,
++	K1_TUNE_VDD,		/* the order of k1_ddr_tune.rail_mv */
++	K1_TUNE_VDD2,
++	K1_TUNE_VDD1,
++	K1_TUNE_CL,
++	K1_TUNE_WL,
++	K1_TUNE_GATE,
++	K1_TUNE_TRCD,
++	K1_TUNE_TRP,
++	K1_TUNE_TRAS,
++	K1_TUNE_TRC,
++	K1_TUNE_TRFC,
++	K1_TUNE_CAVREF,
++	K1_TUNE_TXVREF,
++	K1_TUNE_SOCODT,
++	K1_TUNE_TXODT,
++	K1_TUNE_RXDRV,
++	K1_TUNE_TXPDRV,
++	K1_TUNE_TXNDRV,
++	K1_TUNE_RXODT,
++	K1_TUNE_RXVREF,
++	K1_TUNE_RXFIX,
++	K1_TUNE_TXFIX,
++	K1_TUNE_FP,
++	K1_TUNE_RXPUCAL,
++	K1_TUNE_DMI,
++	K1_TUNE_MEM,
++	K1_TUNE_N_ID,
++};
++
++struct k1_ddr_tune_field {
++	u32 off;
++	u32 mask;
++	u32 val;
++};
++
++struct k1_ddr_tune {
++	bool active;
++	bool dmi;		/* centre the DMI delays too */
++	u8 fp;			/* frequency point trained at rate */
++	u8 cl;			/* CL of a x8 part */
++	u8 rl;			/* the one of a x16 part with the same MR2 */
++	u8 wl;
++	u8 wl_fix;		/* WL to use instead, 0 for the one of CL */
++	u8 gate;		/* clocks from the read gate to CL */
++	u8 rx_vref;		/* PHY Vref step, or K1_TUNE_VREF_AUTO */
++	u8 tx_vref;		/* MR14, or K1_TUNE_VREF_AUTO */
++	u8 rx_window;		/* result: narrowest lane at the Vref in use */
++	u8 tx_window;
++	u8 n_field;
++	u16 mem_mib;		/* to check in each rank */
++	u16 rail_mv[K1_TUNE_N_RAIL];	/* 0 to keep the voltage */
++	u32 rate;
++	struct k1_io_cfg io;
++	/* controller fields, the last one wins */
++	struct k1_ddr_tune_field field[K1_TUNE_N_FIELD];
++};
++
++extern struct k1_ddr_tune k1_tune;
++
++static inline bool k1_tuned(void)
++{
++	return IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) && k1_tune.active;
++}
++
++/* Hooks of the driver, only for k1_tuned(). */
++
++/* *v is the word in use on entry; false if it stays as it is */
++bool k1_ddr_tune_word(u32 off, u32 *v);
++
++/* the global words given as fields */
++void k1_ddr_tune_globals(const struct k1_ddr_hw *hw);
++
++/*
++ * Set the PLL of the tuned frequency point, PLL1 for fp0 and fp2 and PLL2 for
++ * fp1 and fp3. The DRAM must be running from the other one.
++ */
++__must_check int k1_ddr_tune_pll(const struct k1_ddr_hw *hw);
++
++/* Use of the values. */
++
++/* k1_tune for 2666 MT/s at fp2, with the timings and strengths of the driver */
++void k1_ddr_tune_reset(enum k1_ddr_type type);
++
++/* false if the value cannot be used; the caller checks its range */
++bool k1_ddr_tune_set(enum k1_tune_id id, u32 v);
++
++/* one field of a controller word; false if the word is not known */
++bool k1_ddr_tune_field(u32 off, u32 hi, u32 lo, u32 val);
++
++/* set and print the supplies, mV, 0 to keep one */
++__must_check int k1_ddr_tune_volt(const u16 mv[K1_TUNE_N_RAIL]);
++__must_check int k1_ddr_tune_volt_normal(void);
++
++/*
++ * Training, eye centering and memory check at cfg->data_rate, or with k1_tune
++ * and its data rate if tuned. The voltages are not touched. The controller
++ * must be in reset if it was in use.
++ */
++__must_check int k1_ddr_tune_train(const struct k1_ddr_boot_cfg *cfg,
++				   const struct k1_ddrt_env *env, bool tuned,
++				   struct k1_ddr_boot_report *rep);
++
++#endif /* K1_DDR_TUNE_H */
+diff --git a/drivers/ram/spacemit/k1_ddrt.c b/drivers/ram/spacemit/k1_ddrt.c
+index 1ac51701d5..868fa5f088 100644
+--- a/drivers/ram/spacemit/k1_ddrt.c
++++ b/drivers/ram/spacemit/k1_ddrt.c
+@@ -10,6 +10,7 @@
+  * applies the max-min rule and re-runs the PI at the winning Vref.
+  */
+ #include <stddef.h>
++#include "k1_ddr_tune.h"
+ #include "k1_ddrt.h"
+ #include "k1_ddrt_io.h"
+ #include "k1_ddrt_priv.h"
+@@ -432,6 +433,9 @@ static int k1_stage_tx(struct k1_pass *p)
+ 		best = K1_TX_FALLBACK_IDX;
+ 	p->res->tx_vref_dq = (u8)(K1_TX_VREF_SEED0 + best);
+ 
++	/* the steps far from the centre of the eye may leave an error here */
++	if (k1_tuned())
++		k1_rmw32(p->phy + K1_PHY_TRAIN_STAT, ~K1_ST_WDQ, 0);
+ 	k1_set_mr14(p, p->res->tx_vref_dq);
+ 	for (u32 cs = 1; cs <= p->cs_num; cs++) {
+ 		rc = k1_pi_op(p, K1_PI_OP_WR, cs, K1_PI_DONE_WR, NULL,
+@@ -563,6 +567,9 @@ int k1_ddrt_train_pass(const struct k1_ddrt_cfg *cfg,
+ 		return rc;
+ 	if (xrc)
+ 		return k1_fail(&p, xrc, K1_STAGE_SR_EXIT, 0);
++	/* the memory patterns that follow check the writes */
++	if (k1_tuned())
++		res->phy_status &= ~K1_ST_WDQ;
+ 	if (res->phy_status) {
+ 		k1_log(env, "k1-ddrt: PHY training status 0x%x\n",
+ 		       res->phy_status);
+diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
+index cc5bcf5956..897aea784d 100644
+--- a/drivers/ram/spacemit/k1_ddrt_regs.h
++++ b/drivers/ram/spacemit/k1_ddrt_regs.h
+@@ -74,6 +74,7 @@
+ #define K1_BYTE_TX_DM ((u32)(0x20))
+ #define K1_BYTE_WL ((u32)(0x24))
+ #define K1_BYTE_RX_DQ ((u32)(0x30))
++#define K1_BYTE_RX_DM ((u32)(0x50))
+ #define K1_BYTE_GATE ((u32)(0x70))
+ 
+ #define K1_PHY_INIT_VAL ((u32)(512))
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
-From 841f1b58ae087e60c10e653c7ee8fbb48fe1ff07 Mon Sep 17 00:00:00 2001
+From bd5799d103803450797d96430674e356ee60208e Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:38 -0300
-Subject: [RFC PATCH v2 3/3] doc: spacemit: update K1 build instructions for
+Subject: [RFC PATCH v2 3/5] doc: spacemit: update K1 build instructions for
  native DDR init
 
 Update doc/board/spacemit/k1-spl.rst to reflect that SpacemiT K1 SPL
@@ -13,11 +13,11 @@ DEBUG logging instructions.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- doc/board/spacemit/k1-spl.rst | 49 ++++++++++++++++-------------------
- 1 file changed, 22 insertions(+), 27 deletions(-)
+ doc/board/spacemit/k1-spl.rst | 61 +++++++++++++++++++----------------
+ 1 file changed, 34 insertions(+), 27 deletions(-)
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 69ebfc5c..a0b24e4b 100644
+index 69ebfc5ccb..53e8ce83e4 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -60,18 +60,18 @@ Default baudrate: 115200.
@@ -70,29 +70,41 @@ index 69ebfc5c..a0b24e4b 100644
  
  **4. Generate signed FSBL image**
  
-@@ -211,7 +206,7 @@ shows output like::
+@@ -211,7 +206,9 @@ shows output like::
      Fail to detect board:-19
      vdd_core, value:900000
      vdd_1v8, value:1800000
 -    DDR firmware: [0xc0815840]:0xf0227179, size:0x8d98
-+    k1-ddr: LPDDR4X 8192 MB (2 CS) at 2400 MT/s (fp2)
++    k1-ddr: training requested at 2666 MT/s (fp2), eye centering enabled
++    k1-ddr: detected LPDDR4X 8192 MB (2 CS, x8)
++    k1-ddr: training successful! running at 2666 MT/s (fp2)
      DDR is ready
      SPL: Unsupported Boot Device!
      SPL: failed to boot from all boot devices
-@@ -219,21 +214,21 @@ shows output like::
+@@ -219,21 +216,31 @@ shows output like::
  
  To walk through the key lines:
  
 -- ``DDR firmware: [...], size:0x8d98`` - DDR firmware loaded successfully
 -- ``DDR is ready`` - DDR initialization completed
-+- ``k1-ddr: LPDDR4X 8192 MB (2 CS) at 2400 MT/s (fp2)`` - native DDR driver
-+  initialized and trained DRAM
++- ``k1-ddr: detected ...`` - the native DDR driver identified the DRAM
++- ``k1-ddr: training successful! ...`` - DRAM trained, with the data rate in
++  use. It is lower than the requested one if training failed there
 +- ``DDR is ready`` - DDR read/write sanity check passed
  - ``SPL: failed to boot from all boot devices`` - expected at this stage,
    confirms that SPL with DDR init is working correctly
  
 -If SPL hangs before printing DDR messages, verify that ``DDR_FW_FILE`` was set
 -during build and that ``ddr_fw.bin`` is not empty.
++The requested data rate is the one stored in the board EEPROM or, if there is
++none, 2666 MT/s. Set ``CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE`` to use
++another one: 2666, 2400, 2133, 1333, 1200 or 1066. If the training fails, SPL
++retries at 2400, 2133, 1333, 1200 and 1066 MT/s, in this order.
++``CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER`` (enabled by default) centers the data eye
++with memory patterns after the training by the PHY engine, and takes most of
++the initialization time. ``CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS`` adds a line
++with the DRAM timings in use (CL, tRCD, tRP...).
++
 +If ``CONFIG_SPL_SPACEMIT_K1_DDR`` is disabled and SPL hangs before printing
 +DDR messages, verify that ``DDR_FW_FILE`` was set during build and that
 +``ddr_fw.bin`` is not empty.
@@ -111,5 +123,5 @@ index 69ebfc5c..a0b24e4b 100644
  References
  ~~~~~~~~~~~
 -- 
-2.56.1
+2.47.3
 

@@ -1,7 +1,7 @@
-From 2ff2e6596a1e265a573d6e5294a410dd95089062 Mon Sep 17 00:00:00 2001
+From 5e2eb7f1c88d8ccb2ee93c2a2443c1c471ca6cde Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Sat, 21 Nov 2026 15:57:36 -0300
-Subject: [RFC PATCH v2 1/3] ram: spacemit: add K1 DDR init native driver
+Subject: [RFC PATCH v2 1/5] ram: spacemit: add K1 DDR init native driver
 
 Add a clean-room, GPL-2.0-or-later LPDDR4/4X DDR controller and PHY
 initialization driver for the SpacemiT K1 SoC in SPL, replacing the
@@ -10,9 +10,9 @@ need for the external proprietary ddr_fw.bin blob.
 The driver brings up PLL1/PLL2, runs MC/PHY Device_Init, detects
 x8/x16 geometry and density via MR8, programs the address map and
 hardware DFC table, performs PI write-leveling/read-gate plus
-independent memory-pattern Vref and per-DQ eye centering across all
-frequency points, and supports automatic rate fallback
-(2666->2400->1066, 2133/1333->1200->1066, 2400/1200->1066).
+independent memory-pattern Vref and per-DQ eye centering at every
+frequency point in use, and supports automatic rate fallback
+(2666->2400->2133->1333->1200->1066).
 
 On 16 GiB boards, the MR21 write with bit 7 set must be the last mode
 register access. Otherwise addresses 4 GiB apart in a rank alias, and
@@ -30,16 +30,16 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/Makefile                     |   1 +
  drivers/ram/Kconfig                  |   1 +
  drivers/ram/Makefile                 |   1 +
- drivers/ram/spacemit/Kconfig         |   9 +
+ drivers/ram/spacemit/Kconfig         |  49 +++
  drivers/ram/spacemit/Makefile        |   9 +
- drivers/ram/spacemit/k1_ddr_boot.c   | 306 +++++++++++++
- drivers/ram/spacemit/k1_ddr_boot.h   | 116 +++++
- drivers/ram/spacemit/k1_ddr_eye.c    | 438 +++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.c   | 307 +++++++++++++
+ drivers/ram/spacemit/k1_ddr_boot.h   | 119 +++++
+ drivers/ram/spacemit/k1_ddr_eye.c    | 444 +++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_eye.h    |  32 ++
  drivers/ram/spacemit/k1_ddr_init.c   | 628 +++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_init.h   |  69 +++
- drivers/ram/spacemit/k1_ddr_spl.c    | 116 +++++
- drivers/ram/spacemit/k1_ddr_tables.c | 213 +++++++++
+ drivers/ram/spacemit/k1_ddr_spl.c    | 217 +++++++++
+ drivers/ram/spacemit/k1_ddr_tables.c | 216 +++++++++
  drivers/ram/spacemit/k1_ddr_tables.h |  86 ++++
  drivers/ram/spacemit/k1_ddrt.c       | 627 ++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddrt.h       | 116 +++++
@@ -47,7 +47,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/ram/spacemit/k1_ddrt_priv.h  |  25 ++
  drivers/ram/spacemit/k1_ddrt_regs.h  | 277 ++++++++++++
  include/spacemit/k1_ddr.h            |  21 +
- 21 files changed, 3133 insertions(+)
+ 21 files changed, 3287 insertions(+)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
@@ -67,7 +67,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 include/spacemit/k1_ddr.h
 
 diff --git a/board/spacemit/k1/MAINTAINERS b/board/spacemit/k1/MAINTAINERS
-index 3fd97fb6..8d98fbe0 100644
+index 3fd97fb6ff..8d98fbe0b9 100644
 --- a/board/spacemit/k1/MAINTAINERS
 +++ b/board/spacemit/k1/MAINTAINERS
 @@ -14,3 +14,5 @@ F:	drivers/pci/pcie_dw_spacemit.c
@@ -77,7 +77,7 @@ index 3fd97fb6..8d98fbe0 100644
 +F:	drivers/ram/spacemit/
 +F:	include/spacemit/k1_ddr.h
 diff --git a/drivers/Makefile b/drivers/Makefile
-index ff6853b0..af6606aa 100644
+index ff6853b06a..af6606aac8 100644
 --- a/drivers/Makefile
 +++ b/drivers/Makefile
 @@ -66,6 +66,7 @@ obj-$(CONFIG_ARCH_IMX8M) += ddr/imx/imx8m/
@@ -89,7 +89,7 @@ index ff6853b0..af6606aa 100644
  obj-$(CONFIG_SPL_MUSB_NEW) += usb/musb-new/
  obj-$(CONFIG_SPL_USB_GADGET) += usb/gadget/
 diff --git a/drivers/ram/Kconfig b/drivers/ram/Kconfig
-index acd6d9cf..d3a4c6f8 100644
+index acd6d9cfd6..d3a4c6f8d2 100644
 --- a/drivers/ram/Kconfig
 +++ b/drivers/ram/Kconfig
 @@ -145,6 +145,7 @@ source "drivers/ram/octeon/Kconfig"
@@ -101,7 +101,7 @@ index acd6d9cf..d3a4c6f8 100644
  source "drivers/ram/starfive/Kconfig"
  source "drivers/ram/sunxi/Kconfig"
 diff --git a/drivers/ram/Makefile b/drivers/ram/Makefile
-index 82afd5fc..54710b6c 100644
+index 82afd5fcbc..54710b6c89 100644
 --- a/drivers/ram/Makefile
 +++ b/drivers/ram/Makefile
 @@ -32,5 +32,6 @@ obj-$(CONFIG_ARCH_RENESAS) += renesas/
@@ -113,10 +113,10 @@ index 82afd5fc..54710b6c 100644
  endif
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
 new file mode 100644
-index 00000000..d6e34d76
+index 0000000000..1fb4438015
 --- /dev/null
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,49 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +
 +config SPL_SPACEMIT_K1_DDR
@@ -126,9 +126,49 @@ index 00000000..d6e34d76
 +	  Enable the native open-source LPDDR4/4X DDR controller and PHY
 +	  initialization driver in SPL for the SpacemiT K1 SoC, replacing
 +	  the external proprietary ddr_fw.bin blob.
++
++	  If unsure, say Y.
++
++config SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
++	int "K1 DDR data rate override (MT/s)"
++	depends on SPL_SPACEMIT_K1_DDR
++	range 0 2666
++	default 0
++	help
++	  Data rate to train the DRAM at, in MT/s. With 0, SPL uses the
++	  rate stored in the board EEPROM or, if there is none, 2666.
++
++	  Any other value is used instead of the EEPROM one: 2666, 2400,
++	  2133, 1333, 1200 or 1066.
++
++	  If the training fails, SPL retries at the next lower rate of
++	  2666, 2400, 2133, 1333, 1200 and 1066.
++
++config SPL_SPACEMIT_K1_DDR_EYE_CENTER
++	bool "Center the K1 DDR data eye with memory patterns"
++	depends on SPL_SPACEMIT_K1_DDR
++	default y
++	help
++	  After the training done by the PHY engine, move Vref and the delay
++	  of every data lane to the center of the eye found with memory
++	  patterns. This is most of the DDR initialization time, about
++	  3 seconds instead of less than 1.
++
++	  If unsure, say Y.
++
++config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
++	bool "Print the K1 DDR timings"
++	depends on SPL_SPACEMIT_K1_DDR
++	help
++	  After the training, print the main DRAM timings in use (CL, WL,
++	  tRCD, tRP, tRAS and tRC), in clock cycles, as read back from the
++	  memory controller. This only adds one line to the serial output
++	  and one mode register read.
++
++	  If unsure, say N.
 diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
 new file mode 100644
-index 00000000..9ff0d06b
+index 0000000000..9ff0d06b23
 --- /dev/null
 +++ b/drivers/ram/spacemit/Makefile
 @@ -0,0 +1,9 @@
@@ -143,10 +183,10 @@ index 00000000..9ff0d06b
 +	k1_ddr_spl.o
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
 new file mode 100644
-index 00000000..ee9bc7a2
+index 0000000000..60edafc1b3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.c
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,307 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -186,13 +226,13 @@ index 00000000..ee9bc7a2
 +	return "?";
 +}
 +
-+u32 k1_ddr_final_fp(enum k1_ddr_type type, u32 data_rate)
++u32 k1_ddr_final_fp(u32 data_rate)
 +{
 +	switch (data_rate) {
 +	case 1066:
 +		return 1;
 +	case 2133:
-+		return type == K1_DDR_LPDDR4 ? 3 : 0;
++		return 3;
 +	case 2400:
 +	case 2666:
 +		return 2;
@@ -203,14 +243,13 @@ index 00000000..ee9bc7a2
 +	}
 +}
 +
-+u32 k1_ddr_dfc_plan(enum k1_ddr_type type, u8 fps[3])
++u32 k1_ddr_dfc_plan(u32 final_fp, u8 fps[2])
 +{
 +	u32 n = 0;
 +
 +	fps[n++] = 1;
-+	if (type == K1_DDR_LPDDR4)
-+		fps[n++] = 3;
-+	fps[n++] = 2;
++	if (final_fp > 1)
++		fps[n++] = (u8)final_fp;
 +	return n;
 +}
 +
@@ -219,10 +258,12 @@ index 00000000..ee9bc7a2
 +	switch (data_rate) {
 +	case 2666:
 +		return 2400;
++	case 2400:
++		return 2133;
 +	case 2133:
++		return 1333;
 +	case 1333:
 +		return 1200;
-+	case 2400:
 +	case 1200:
 +		return 1066;
 +	default:
@@ -320,7 +361,7 @@ index 00000000..ee9bc7a2
 +	struct k1_boot b = { .cfg = cfg, .env = env, .rep = rep };
 +	enum k1_ddr_step step = K1_STEP_NONE;
 +	struct k1_ddr_geom g;
-+	u8 fps[3];
++	u8 fps[2];
 +	u32 n;
 +	int rc;
 +
@@ -333,7 +374,7 @@ index 00000000..ee9bc7a2
 +	b.t0 = k1_now(env);
 +
 +	b.hw = k1_ddr_hw_init(cfg, env);
-+	rep->final_pp = (u8)k1_ddr_final_fp(cfg->type, cfg->data_rate);
++	rep->final_pp = (u8)k1_ddr_final_fp(cfg->data_rate);
 +	k1_log(env, "k1-ddr: %s, cs_num %u, %u MT/s, final fp%u\n",
 +	       cfg->type == K1_DDR_LPDDR4 ? "LPDDR4" : "LPDDR4X",
 +	       cfg->cs_num, cfg->data_rate, rep->final_pp);
@@ -382,7 +423,7 @@ index 00000000..ee9bc7a2
 +	k1_ddr_dfc_table_load(&b.hw, rep->size_mb == 16384);
 +
 +	rc = k1_boot_pass(&b, 0);
-+	n = k1_ddr_dfc_plan(cfg->type, fps);
++	n = k1_ddr_dfc_plan(rep->final_pp, fps);
 +	for (u32 i = 0; !rc && i < n; i++) {
 +		rc = k1_boot_dfc(&b, fps[i]);
 +		if (rc)
@@ -455,10 +496,10 @@ index 00000000..ee9bc7a2
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.h b/drivers/ram/spacemit/k1_ddr_boot.h
 new file mode 100644
-index 00000000..5171e699
+index 0000000000..3199135a9b
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,119 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -529,7 +570,7 @@ index 00000000..5171e699
 +	bool byte_mode;
 +	u32 size_mb;	/* all ranks */
 +	u32 n_pass;
-+	struct k1_ddr_pass_summary pass[5];
++	struct k1_ddr_pass_summary pass[4];
 +	u32 status;	/* MC STATUS on return */
 +	u32 ctl_freq;
 +	u32 clksel;	/* PMU+0x3b4 on return */
@@ -552,7 +593,7 @@ index 00000000..5171e699
 +
 +/*
 + * k1_ddr_boot() at cfg->data_rate, then the rate ladder on a retryable
-+ * failure (2666→2400→1066, 1333→1200→1066, 2400/1200→1066). prepare()
++ * failure (2666→2400→2133→1333→1200→1066). prepare()
 + * runs before each attempt; after() runs only when that attempt's boot
 + * returned 0 (final independent eye lives here). On a retryable after()
 + * failure the ladder continues. cfg->data_rate becomes the rate of the
@@ -567,20 +608,23 @@ index 00000000..5171e699
 +	void *ctx);
 +
 +/* data_rate -> fp left running at the end (doc 30) */
-+u32 k1_ddr_final_fp(enum k1_ddr_type type, u32 data_rate);
++u32 k1_ddr_final_fp(u32 data_rate);
 +
-+/* fps trained after the second pp0, in order; returns how many */
-+u32 k1_ddr_dfc_plan(enum k1_ddr_type type, u8 fps[3]);
++/*
++ * fps trained after the second pp0, in order; returns how many. A faster fp
++ * than the final one is left out: it may be the one that failed before.
++ */
++u32 k1_ddr_dfc_plan(u32 final_fp, u8 fps[2]);
 +
 +const char *k1_ddr_step_name(enum k1_ddr_step step);
 +
 +#endif /* K1_DDR_BOOT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
 new file mode 100644
-index 00000000..92278e0b
+index 0000000000..ed17df86b3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,444 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -605,7 +649,12 @@ index 00000000..92278e0b
 +
 +#define K1_EYE_RANK_OFF ((uintptr_t)(0x08000000))	/* 128 MiB into the rank */
 +#define K1_CPU_HOLE ((u64)(0x80000000))	/* 2–4 GiB MMIO */
-+#define K1_EYE_COARSE_W ((u32)(16))		/* 64 B, Vref metric */
++#define K1_EYE_TXV_W ((u32)(16))		/* 64 B, TX Vref metric */
++/*
++ * 128 B, RX Vref metric: two bursts with different data. Without a read strobe
++ * the last good burst can come back, and one burst would pass at every delay.
++ */
++#define K1_EYE_RXV_W ((u32)(32))
 +#define K1_EYE_RX_W ((u32)(64))		/* 256 B, delay search */
 +#define K1_EYE_TX_W ((u32)(32))		/* 128 B */
 +#define K1_EYE_FINE_W ((u32)(1024))		/* 4 KiB, edge confirm */
@@ -807,8 +856,9 @@ index 00000000..92278e0b
 +	u8 centre[K1_N_LANES];
 +	u8 width[K1_N_LANES];
 +
++	/* all that the edge check reads: data from before a MR14 write may be gone */
 +	if (!rewrite)
-+		k1_eye_fill(mem, words, 0);
++		k1_eye_fill(mem, K1_EYE_FINE_W, 0);
 +	for (u32 l = 0; l < K1_N_LANES; l++) {
 +		const uintptr_t a = k1_eye_lane(ddr, fp, cs, b, reg, l);
 +		const u32 save = k1_r32(a);
@@ -874,7 +924,7 @@ index 00000000..92278e0b
 +			width[step] = k1_eye_min_width(mem, ddr, fp, 0, b0, 2,
 +						       K1_BYTE_RX_DQ,
 +						       K1_RX_DLY_MASK, 32,
-+						       K1_EYE_COARSE_W, false);
++						       K1_EYE_RXV_W, false);
 +			if (width[step] > win_best) {
 +				win_best = width[step];
 +				step_best = step;
@@ -908,7 +958,7 @@ index 00000000..92278e0b
 +		k1_eye_set_mr14(ddr, cs_num, v, env);
 +		width[i] = k1_eye_min_width(mem, ddr, fp, 0, 0, K1_N_BYTES,
 +					    K1_BYTE_TX_DQ, K1_TX_DLY_MASK, 48,
-+					    K1_EYE_COARSE_W, true);
++					    K1_EYE_TXV_W, true);
 +		if (width[i] > win_best) {
 +			win_best = width[i];
 +			step_best = i;
@@ -1021,7 +1071,7 @@ index 00000000..92278e0b
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.h b/drivers/ram/spacemit/k1_ddr_eye.h
 new file mode 100644
-index 00000000..54549b33
+index 0000000000..54549b33d3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.h
 @@ -0,0 +1,32 @@
@@ -1059,7 +1109,7 @@ index 00000000..54549b33
 +#endif /* K1_DDR_EYE_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
 new file mode 100644
-index 00000000..28b1b479
+index 0000000000..28b1b479e9
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.c
 @@ -0,0 +1,628 @@
@@ -1693,7 +1743,7 @@ index 00000000..28b1b479
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_init.h b/drivers/ram/spacemit/k1_ddr_init.h
 new file mode 100644
-index 00000000..a1c89e66
+index 0000000000..a1c89e66de
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.h
 @@ -0,0 +1,69 @@
@@ -1768,10 +1818,10 @@ index 00000000..a1c89e66
 +#endif /* K1_DDR_INIT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
 new file mode 100644
-index 00000000..be9caef2
+index 0000000000..261d4a4e81
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,217 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1781,12 +1831,27 @@ index 00000000..be9caef2
 +#include <spacemit/k1_ddr.h>
 +#include <time.h>
 +#include <vsprintf.h>
++#include <linux/build_bug.h>
 +#include "k1_ddr_boot.h"
 +#include "k1_ddr_eye.h"
++#include "k1_ddrt_io.h"
++
++#define K1_OVERRIDE	CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE
++static_assert(K1_OVERRIDE == 0 || K1_OVERRIDE == 2666 ||
++	      K1_OVERRIDE == 2400 || K1_OVERRIDE == 2133 ||
++	      K1_OVERRIDE == 1333 || K1_OVERRIDE == 1200 ||
++	      K1_OVERRIDE == 1066,
++	      "CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE_RATE is not a supported rate");
 +
 +#define K1_DDR_BASE	0xc0000000UL
 +#define K1_PMU_BASE	0xd4282800UL
 +#define K1_DFC_WIN	0xf0000000UL
++
++/* live timing bank, in clocks of the frequency point */
++#define K1_MC_LATENCY	0x300	/* [7:0] RL, [15:8] WL */
++#define K1_MC_TRAS_TRCD	0x3ac	/* [7:0] tRAS, [15:8] tRCD, [23:16] tRC */
++#define K1_MC_TRP	0x3b0	/* [7:0] tRP per bank */
++#define K1_MR0_X8_LAT	BIT(1)	/* DRAM uses the byte-mode latencies */
 +
 +struct k1_spl_obs {
 +	const struct k1_ddrt_env *env;
@@ -1794,8 +1859,12 @@ index 00000000..be9caef2
 +	u32 cs_num;
 +	u32 data_rate;
 +	enum k1_ddr_type type;
++	const struct k1_ddr_boot_report *rep;
++	u32 asked_rate;
++	bool reported;
 +	u32 pass_idx;
 +	int eye_rc;
++	u8 mr0;
 +};
 +
 +static u64 k1_spl_now_us(void *ctx)
@@ -1810,13 +1879,49 @@ index 00000000..be9caef2
 +}
 +#endif
 +
++/* the part is only known once a first pass at fp0 made MR8 readable */
++static void k1_spl_report(struct k1_spl_obs *o)
++{
++	const struct k1_ddr_boot_report *rep = o->rep;
++
++	if (o->reported || !rep->size_mb)
++		return;
++	o->reported = true;
++	log_info("k1-ddr: detected %s %u MB (%u CS, %s)\n",
++		 o->type == K1_DDR_LPDDR4 ? "LPDDR4" : "LPDDR4X", rep->size_mb,
++		 o->cs_num, rep->byte_mode ? "x8" : "x16");
++}
++
++static int k1_spl_eye(struct k1_spl_obs *o, u32 pp)
++{
++	if (!IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER))
++		return 0;
++	return k1_ddr_eye_measure(o->ddr, o->cs_num, pp, o->env);
++}
++
++static void k1_spl_timings(const struct k1_spl_obs *o)
++{
++	const u32 lat = k1_r32(o->ddr + K1_MC_LATENCY);
++	const u32 ras = k1_r32(o->ddr + K1_MC_TRAS_TRCD);
++	const u32 rp = k1_r32(o->ddr + K1_MC_TRP);
++	u32 cl = lat & 0xff;
++
++	/* same MR2 code: RL 14 and 24 are 16 and 26 with byte-mode latencies */
++	if (o->mr0 & K1_MR0_X8_LAT)
++		cl += 2;
++	log_info("k1-ddr: timings: CL%u WL%u tRCD%u tRP%u tRAS%u tRC%u (clocks at %u MHz)\n",
++		 cl, (lat >> 8) & 0xff, (ras >> 8) & 0xff, rp & 0xff,
++		 ras & 0xff, (ras >> 16) & 0xff, o->data_rate / 2);
++}
++
 +static int k1_spl_on_pass(void *ctx, const struct k1_ddrt_result *r, u32 pp)
 +{
 +	struct k1_spl_obs *o = ctx;
 +
++	k1_spl_report(o);
 +	if (!r->rc && !o->eye_rc && o->pass_idx >= 1 &&
-+	    pp != k1_ddr_final_fp(o->type, o->data_rate))
-+		o->eye_rc = k1_ddr_eye_measure(o->ddr, o->cs_num, pp, o->env);
++	    pp != k1_ddr_final_fp(o->data_rate))
++		o->eye_rc = k1_spl_eye(o, pp);
 +
 +	o->pass_idx++;
 +	return o->eye_rc;
@@ -1826,6 +1931,10 @@ index 00000000..be9caef2
 +{
 +	struct k1_spl_obs *o = ctx;
 +
++	if (data_rate != o->asked_rate)
++		log_warning("k1-ddr: training at %u MT/s (fp%u) failed! Retrying at %u MT/s (fp%u)\n",
++			    o->data_rate, k1_ddr_final_fp(o->data_rate),
++			    data_rate, k1_ddr_final_fp(data_rate));
 +	o->pass_idx = 0;
 +	o->eye_rc = 0;
 +	o->data_rate = data_rate;
@@ -1839,10 +1948,41 @@ index 00000000..be9caef2
 +
 +	/* Final DFC re-sends MR14 from the bank; re-centre at the live fp */
 +	if (!o->eye_rc)
-+		o->eye_rc = k1_ddr_eye_measure(cfg->ddr, o->cs_num,
-+					       rep->final_pp, env);
++		o->eye_rc = k1_spl_eye(o, rep->final_pp);
++	/* here, because MR21 must stay the last mode register access */
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS) && !o->eye_rc) {
++		const struct k1_ddrt_cfg mc = {
++			.ddr = o->ddr,
++			.cs_num = o->cs_num,
++		};
++
++		if (k1_ddrt_mr_read(&mc, env, 0, 0, 0, &o->mr0))
++			o->mr0 = 0;
++	}
 +
 +	return o->eye_rc;
++}
++
++/* rate to train at: Kconfig, else the EEPROM, else the fastest */
++static u32 k1_spl_rate(u32 eeprom_rate)
++{
++	static const u16 rates[] = { 2666, 2400, 2133, 1333, 1200, 1066 };
++	const u32 want = K1_OVERRIDE ? K1_OVERRIDE : eeprom_rate;
++	u32 rate = 1066;
++
++	if (!want)
++		return rates[0];
++
++	for (u32 i = 0; i < ARRAY_SIZE(rates); i++) {
++		if (rates[i] <= want) {
++			rate = rates[i];
++			break;
++		}
++	}
++	if (rate != want)
++		log_warning("k1-ddr: %u MT/s is not supported, using %u MT/s\n",
++			    want, rate);
++	return rate;
 +}
 +
 +int spacemit_k1_ddr_init(u32 cs_num, u32 data_rate, bool is_lpddr4)
@@ -1855,45 +1995,56 @@ index 00000000..be9caef2
 +		.vlog = k1_spl_vlog,
 +#endif
 +	};
++	struct k1_ddr_boot_report rep = {};
 +	struct k1_spl_obs obs = {
 +		.env = &env,
 +		.ddr = K1_DDR_BASE,
 +		.cs_num = cs_num,
-+		.data_rate = data_rate,
 +		.type = type,
++		.rep = &rep,
 +	};
 +	struct k1_ddr_boot_cfg cfg = {
 +		.ddr = K1_DDR_BASE,
 +		.pmu = K1_PMU_BASE,
 +		.dfc_win = K1_DFC_WIN,
 +		.cs_num = cs_num,
-+		.data_rate = data_rate,
 +		.type = type,
 +		.on_pass = k1_spl_on_pass,
 +		.pass_ctx = &obs,
 +	};
-+	struct k1_ddr_boot_report rep;
 +	int rc;
++
++	data_rate = k1_spl_rate(data_rate);
++	obs.data_rate = data_rate;
++	obs.asked_rate = data_rate;
++	cfg.data_rate = data_rate;
++	log_info("k1-ddr: training requested at %u MT/s (fp%u), eye centering %s\n",
++		 data_rate, k1_ddr_final_fp(data_rate),
++		 IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_EYE_CENTER) ?
++		 "enabled" : "disabled");
 +
 +	rc = k1_ddr_boot_fallback(&cfg, &env, &rep, k1_spl_prepare,
 +				  k1_spl_after, &obs);
++	k1_spl_report(&obs);
 +	if (rc) {
-+		log_err("k1-ddr: init failed at %s (rc=%d)\n",
++		log_err("k1-ddr: training at %u MT/s (fp%u) failed! (%s, rc=%d)\n",
++			cfg.data_rate, k1_ddr_final_fp(cfg.data_rate),
 +			k1_ddr_step_name(rep.fail_step), rc);
 +		return rc;
 +	}
 +
-+	log_info("k1-ddr: %s %u MB (%u CS%s) at %u MT/s (fp%u)\n",
-+		 is_lpddr4 ? "LPDDR4" : "LPDDR4X", rep.size_mb, cs_num,
-+		 rep.byte_mode ? ", x8" : "", cfg.data_rate, rep.final_pp);
++	log_info("k1-ddr: training successful! running at %u MT/s (fp%u)\n",
++		 cfg.data_rate, rep.final_pp);
++	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS))
++		k1_spl_timings(&obs);
 +	return 0;
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.c b/drivers/ram/spacemit/k1_ddr_tables.c
 new file mode 100644
-index 00000000..e001da8a
+index 0000000000..e85344b640
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.c
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,216 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -1966,9 +2117,12 @@ index 00000000..e001da8a
 +	ROW(0x13ec, 0x00000480, 0x00000450, 0x00000480, 0x00000480),
 +};
 +
-+/* doc 31, byte-mode x8 re-init */
++/*
++ * doc 31, byte-mode x8 re-init. fp3 +0x13e4 is the fp2 word, as RL and WL are
++ * the same: with 0x19000a02 the read gate fails at 2133 (16 GiB BPI-F3).
++ */
 +const struct k1_bank_row k1_mc_x8_overlay[K1_N_X8_OVERLAY] = {
-+	ROW(0x13e4, 0x19000a02, 0x15000802, 0x0c000402, 0x0c000402),
++	ROW(0x13e4, 0x15000802, 0x15000802, 0x0c000402, 0x0c000402),
 +	ROW(0x3b4,  0x08001400, 0x08001000, 0x08000a00, 0x08000a00),
 +};
 +
@@ -2109,7 +2263,7 @@ index 00000000..e001da8a
 +};
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.h b/drivers/ram/spacemit/k1_ddr_tables.h
 new file mode 100644
-index 00000000..fbdc067d
+index 0000000000..fbdc067de4
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.h
 @@ -0,0 +1,86 @@
@@ -2201,7 +2355,7 @@ index 00000000..fbdc067d
 +#endif /* K1_DDR_TABLES_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt.c b/drivers/ram/spacemit/k1_ddrt.c
 new file mode 100644
-index 00000000..1ac51701
+index 0000000000..1ac51701d5
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.c
 @@ -0,0 +1,627 @@
@@ -2834,7 +2988,7 @@ index 00000000..1ac51701
 +}
 diff --git a/drivers/ram/spacemit/k1_ddrt.h b/drivers/ram/spacemit/k1_ddrt.h
 new file mode 100644
-index 00000000..97a19334
+index 0000000000..97a1933405
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.h
 @@ -0,0 +1,116 @@
@@ -2956,7 +3110,7 @@ index 00000000..97a19334
 +#endif /* K1_DDRT_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_io.h b/drivers/ram/spacemit/k1_ddrt_io.h
 new file mode 100644
-index 00000000..540b305d
+index 0000000000..540b305d6e
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_io.h
 @@ -0,0 +1,40 @@
@@ -3002,7 +3156,7 @@ index 00000000..540b305d
 +#endif /* K1_DDRT_IO_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_priv.h b/drivers/ram/spacemit/k1_ddrt_priv.h
 new file mode 100644
-index 00000000..63efde5e
+index 0000000000..63efde5efa
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_priv.h
 @@ -0,0 +1,25 @@
@@ -3033,7 +3187,7 @@ index 00000000..63efde5e
 +#endif /* K1_DDRT_PRIV_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
 new file mode 100644
-index 00000000..cc5bcf59
+index 0000000000..cc5bcf5956
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_regs.h
 @@ -0,0 +1,277 @@
@@ -3316,7 +3470,7 @@ index 00000000..cc5bcf59
 +#endif /* K1_DDRT_REGS_H */
 diff --git a/include/spacemit/k1_ddr.h b/include/spacemit/k1_ddr.h
 new file mode 100644
-index 00000000..e9ac258b
+index 0000000000..e9ac258b93
 --- /dev/null
 +++ b/include/spacemit/k1_ddr.h
 @@ -0,0 +1,21 @@
