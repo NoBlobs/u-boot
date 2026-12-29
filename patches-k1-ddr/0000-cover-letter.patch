@@ -132,20 +132,20 @@ Thalles Campagnani (5):
  drivers/ram/spacemit/k1_ddr_eye.h         |  32 ++
  drivers/ram/spacemit/k1_ddr_init.c        | 639 ++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_init.h        |  69 +++
- drivers/ram/spacemit/k1_ddr_shell.c       | 388 +++++++++++++
+ drivers/ram/spacemit/k1_ddr_shell.c       | 395 +++++++++++++
  drivers/ram/spacemit/k1_ddr_shell.h       |  17 +
  drivers/ram/spacemit/k1_ddr_spl.c         | 300 ++++++++++
  drivers/ram/spacemit/k1_ddr_tables.c      | 216 ++++++++
  drivers/ram/spacemit/k1_ddr_tables.h      |  86 +++
- drivers/ram/spacemit/k1_ddr_tune.c        | 550 +++++++++++++++++++
- drivers/ram/spacemit/k1_ddr_tune.h        | 124 +++++
+ drivers/ram/spacemit/k1_ddr_tune.c        | 560 +++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_tune.h        | 125 +++++
  drivers/ram/spacemit/k1_ddrt.c            | 634 +++++++++++++++++++++
  drivers/ram/spacemit/k1_ddrt.h            | 116 ++++
  drivers/ram/spacemit/k1_ddrt_io.h         |  40 ++
  drivers/ram/spacemit/k1_ddrt_priv.h       |  25 +
  drivers/ram/spacemit/k1_ddrt_regs.h       | 278 ++++++++++
  include/spacemit/k1_ddr.h                 |  21 +
- 31 files changed, 5265 insertions(+), 35 deletions(-)
+ 31 files changed, 5283 insertions(+), 35 deletions(-)
  create mode 100644 drivers/ram/spacemit/Kconfig
  create mode 100644 drivers/ram/spacemit/Makefile
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c

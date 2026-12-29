@@ -1,4 +1,4 @@
-From b7b8f306ba045c66e649e66a2f6758a7114805fd Mon Sep 17 00:00:00 2001
+From 6fa0fe20aa2113693dc713df0317828e12b8362d Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Mon, 28 Dec 2026 23:48:53 -0300
 Subject: [RFC PATCH v2 5/5] ram: spacemit: k1: add a DDR shell to SPL
@@ -24,16 +24,17 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  doc/board/spacemit/k1-spl.rst       |  48 ++++
  drivers/ram/spacemit/Kconfig        | 356 ++++++++++++++++++++++++-
  drivers/ram/spacemit/Makefile       |   5 +
- drivers/ram/spacemit/k1_ddr_shell.c | 388 ++++++++++++++++++++++++++++
+ drivers/ram/spacemit/k1_ddr_shell.c | 395 ++++++++++++++++++++++++++++
  drivers/ram/spacemit/k1_ddr_shell.h |  17 ++
  drivers/ram/spacemit/k1_ddr_spl.c   |   6 +
- drivers/ram/spacemit/k1_ddr_tune.h  |   5 +-
- 7 files changed, 822 insertions(+), 3 deletions(-)
+ drivers/ram/spacemit/k1_ddr_tune.c  |  10 +
+ drivers/ram/spacemit/k1_ddr_tune.h  |   6 +-
+ 8 files changed, 840 insertions(+), 3 deletions(-)
  create mode 100644 drivers/ram/spacemit/k1_ddr_shell.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_shell.h
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index c56c092f80..6482bc06f2 100644
+index c56c092f80..4352f16386 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -277,6 +277,54 @@ voltages and trains again with the values of the driver.
@@ -68,7 +69,7 @@ index c56c092f80..6482bc06f2 100644
 +``volt [vdd=] [vdd2=]``     set or show the supply voltages, ``vdd1=`` too
 +``native RATE``             train with the table of the driver
 +``read OFFSET``             print a memory controller register
-+``wdt SECONDS``             reset the board if a command takes longer
++``wdt SECONDS``             reset the board if a command hangs for this long
 +``continue [SECONDS]``      continue the boot with the last training, if it
 +                            passed, and reset the board after ``SECONDS``
 +``quit``                    restore the normal voltages and continue the boot
@@ -472,10 +473,10 @@ index 191a017f11..58ce7cd0cc 100644
 +endif
 diff --git a/drivers/ram/spacemit/k1_ddr_shell.c b/drivers/ram/spacemit/k1_ddr_shell.c
 new file mode 100644
-index 0000000000..34b7927034
+index 0000000000..16b35fccfb
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_shell.c
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,395 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Copyright (C) 2026 Thalles Campagnani */
 +/*
@@ -567,7 +568,7 @@ index 0000000000..34b7927034
 +	"volt [vdd=mV] [vdd2=mV] [vdd1=mV] set or show the supply voltages\n"
 +	"native RATE         train with the table of the driver\n"
 +	"read OFFSET         controller register, in hex\n"
-+	"wdt SECONDS         reset if a command takes longer, 0 to turn it off\n"
++	"wdt SECONDS         reset if a command hangs for this long, 0 to turn it off\n"
 +	"continue [SECONDS]  continue the boot with the last training, if it passed,\n"
 +	"                    and reset after SECONDS\n"
 +	"quit                normal voltages, and the training of the driver\n"
@@ -592,6 +593,11 @@ index 0000000000..34b7927034
 +	k1_w32(K1_WDT_BASE + off, val);
 +}
 +
++static void k1_wdt_kick(void)
++{
++	k1_wdt_write(K1_WDT_COUNT_RESET, 1);
++}
++
 +static void k1_wdt_start(u32 secs)
 +{
 +	/* bus and function clock on, reset released */
@@ -600,7 +606,7 @@ index 0000000000..34b7927034
 +	k1_wdt_write(K1_WDT_STATUS, 0);
 +	k1_wdt_write(K1_WDT_MATCH, secs * K1_WDT_HZ);
 +	k1_wdt_write(K1_WDT_ENABLE, BIT(1) | BIT(0));
-+	k1_wdt_write(K1_WDT_COUNT_RESET, 1);
++	k1_wdt_kick();
 +	k1_rmw32(K1_MPMU_RESET_EN, ~0u, BIT(4));
 +}
 +
@@ -638,6 +644,8 @@ index 0000000000..34b7927034
 +		k1_shell_reset(s);
 +	s->used = true;
 +	s->cfg.data_rate = rate;
++	if (s->wdt_s)
++		k1_tune.alive = k1_wdt_kick;
 +	rc = k1_ddr_tune_train(&s->cfg, s->env, tuned, &rep);
 +	s->good = !rc;
 +	if (rep.rc) {
@@ -911,8 +919,50 @@ index b714994368..f2190f8d28 100644
  	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE) &&
  	    !k1_spl_override(&obs, &cfg, &rep, data_rate))
  		goto done;
+diff --git a/drivers/ram/spacemit/k1_ddr_tune.c b/drivers/ram/spacemit/k1_ddr_tune.c
+index 937880f65c..66b9a3f22d 100644
+--- a/drivers/ram/spacemit/k1_ddr_tune.c
++++ b/drivers/ram/spacemit/k1_ddr_tune.c
+@@ -9,6 +9,7 @@
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+ #include <linux/kernel.h>
++#include <linux/sizes.h>
+ #include <power/pmic.h>
+ #include <power/spacemit_p1.h>
+ #include "k1_ddr_eye.h"
+@@ -485,6 +486,13 @@ static u64 k1_tune_pattern(uintptr_t a, u64 inv)
+ 	return (a * 0x9e3779b97f4a7c15ULL) ^ inv;
+ }
+ 
++/* a long check must not look like a hang */
++static void k1_tune_alive(u32 i)
++{
++	if (!(i % (SZ_1M / 8)) && k1_tune.alive)
++		k1_tune.alive();
++}
++
+ /* wrong 64-bit words */
+ static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
+ {
+@@ -504,6 +512,7 @@ static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
+ 			for (u32 i = 0; i < n; i++) {
+ 				const uintptr_t a = base[cs] + i * 8UL;
+ 
++				k1_tune_alive(i);
+ 				writeq_relaxed(k1_tune_pattern(a, inv),
+ 					       (void *)a);
+ 			}
+@@ -513,6 +522,7 @@ static u32 k1_tune_mem(const struct k1_ddr_boot_cfg *cfg, u32 size_mb)
+ 			for (u32 i = 0; i < n; i++) {
+ 				const uintptr_t a = base[cs] + i * 8UL;
+ 
++				k1_tune_alive(i);
+ 				bad += readq_relaxed((void *)a) !=
+ 				       k1_tune_pattern(a, inv);
+ 			}
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
-index 80a16813e6..10fdc077b1 100644
+index 80a16813e6..d2d70f6960 100644
 --- a/drivers/ram/spacemit/k1_ddr_tune.h
 +++ b/drivers/ram/spacemit/k1_ddr_tune.h
 @@ -2,8 +2,9 @@
@@ -927,6 +977,14 @@ index 80a16813e6..10fdc077b1 100644
   */
  #ifndef K1_DDR_TUNE_H
  #define K1_DDR_TUNE_H
+@@ -70,6 +71,7 @@ struct k1_ddr_tune {
+ 	u16 mem_mib;		/* to check in each rank */
+ 	u16 rail_mv[K1_TUNE_N_RAIL];	/* 0 to keep the voltage */
+ 	u32 rate;
++	void (*alive)(void);	/* called for each MiB checked, or NULL */
+ 	struct k1_io_cfg io;
+ 	/* controller fields, the last one wins */
+ 	struct k1_ddr_tune_field field[K1_TUNE_N_FIELD];
 -- 
 2.47.3
 
