@@ -21,7 +21,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  arch/riscv/dts/k1-hdmi-u-boot.dtsi        | 70 +++++++++++++++++++++++
  arch/riscv/dts/k1-musepi-pro-u-boot.dtsi  |  1 +
  configs/spacemit_k1_defconfig             |  6 ++
- include/configs/k1.h                      |  6 ++
+ include/configs/spacemit-k1.h                      |  6 ++
  6 files changed, 94 insertions(+), 2 deletions(-)
  create mode 100644 arch/riscv/dts/k1-hdmi-u-boot.dtsi
 
@@ -174,10 +174,10 @@ index cc387ea6c..cd3c44284 100644
 +CONFIG_SYS_WHITE_ON_BLACK=y
 +CONFIG_VIDEO_SPACEMIT=y
  CONFIG_SPL_LIB_RATIONAL=y
-diff --git a/include/configs/k1.h b/include/configs/k1.h
+diff --git a/include/configs/spacemit-k1.h b/include/configs/spacemit-k1.h
 index e09c35949..d858e2556 100644
---- a/include/configs/k1.h
-+++ b/include/configs/k1.h
+--- a/include/configs/spacemit-k1.h
++++ b/include/configs/spacemit-k1.h
 @@ -17,4 +17,10 @@
  #define RISCV_MMODE_TIMER_FREQ	    24000000
  #define RISCV_SMODE_TIMER_FREQ	    24000000

@@ -22,7 +22,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
  common/usb_kbd.c              | 8 ++++++++
  configs/spacemit_k1_defconfig | 2 ++
- include/configs/k1.h          | 7 +++++--
+ include/configs/spacemit-k1.h          | 7 +++++--
  3 files changed, 15 insertions(+), 2 deletions(-)
 
 diff --git a/common/usb_kbd.c b/common/usb_kbd.c
@@ -71,10 +71,10 @@ index 20dd26fc3..f74c51c94 100644
  CONFIG_USB_ONBOARD_HUB=y
  CONFIG_VIDEO=y
  CONFIG_VIDEO_DAMAGE=y
-diff --git a/include/configs/k1.h b/include/configs/k1.h
+diff --git a/include/configs/spacemit-k1.h b/include/configs/spacemit-k1.h
 index d858e2556..b48e409b0 100644
---- a/include/configs/k1.h
-+++ b/include/configs/k1.h
+--- a/include/configs/spacemit-k1.h
++++ b/include/configs/spacemit-k1.h
 @@ -17,9 +17,12 @@
  #define RISCV_MMODE_TIMER_FREQ	    24000000
  #define RISCV_SMODE_TIMER_FREQ	    24000000

@@ -26,8 +26,8 @@ rebase of the patches, not a merge into a long-lived fork.
 
 ## The series
 
-**RFC v2** (not yet posted). v1 was posted to the U-Boot list on
-2026-11-21:
+**v2** (not yet posted, no longer an RFC). v1, an RFC, was posted to the
+U-Boot list on 2026-11-21:
 <https://lore.kernel.org/u-boot/20261121185739.531651-1-thallescampagnani@gmail.com/>.
 The cover letter lists what changed in v2.
 
@@ -48,7 +48,11 @@ without it these values are ignored. `CONFIG_SPL_SPACEMIT_K1_DDR_SHELL=3` adds
 a shell on the serial console to try such values by hand, after a key pressed
 in the first 3 seconds. Both are described in `doc/board/spacemit/k1-spl.rst`.
 
-Base: **v2027.01-rc5** (`904d52b8cc8a`). The series applies cleanly there.
+Base: the **`next`** branch of U-Boot at `1f8da958b8a0` (2026-12-29), where new
+drivers go while v2027.01 is being finished. The series does not apply on
+v2027.01-rc5 or `main`: `next` has a DDR driver for the SpacemiT K3 in the same
+directory, and patches 0001 and 0002 are made on top of it. The version for
+v2027.01-rc5 is in the history of this repository.
 
 ## Community patches
 
@@ -58,7 +62,7 @@ not have yet. Each one is dropped once the base includes it.
 
 There are none now, so the directory does not exist. The last one, "usb:
 onboard-hub: Add support for VIA Labs VL817" (Hung-Chun Tseng), which the
-BPI-F3 needs for its USB ports, is part of v2027.01-rc5.
+BPI-F3 needs for its USB ports, has been in U-Boot since v2027.01-rc5.
 
 ## Local patches
 
@@ -128,7 +132,7 @@ local patches as commits on top of the base. The worktree is recreated on every 
 - `./apply.sh --reset` discards local changes in `build/u-boot` (and an
   interrupted `git am`) before applying;
 - `./apply.sh <ref>` applies on another upstream ref instead, for example
-  `./apply.sh main` or `./apply.sh v2027.01`.
+  `./apply.sh next`.
 
 `u-boot/` itself always stays on the pinned upstream commit. If `git
 status` (or GitHub Desktop) ever shows `u-boot` as changed, do not commit
@@ -271,10 +275,10 @@ Host notes:
 To send a new revision or move to a newer U-Boot:
 
 ```sh
-./apply.sh v2027.01                   # or main; resolve with git am --continue
+./apply.sh next                       # or a tag; resolve with git am --continue
 # edit / rebase inside build/u-boot, then regenerate the patches:
 rm patches-k1-ddr/*.patch
-git -C build/u-boot format-patch -v3 --subject-prefix="RFC PATCH" --cover-letter \
+git -C build/u-boot format-patch -v3 --cover-letter \
     --base=<base> -o ../../patches-k1-ddr <base>..HEAD
 (cd patches-k1-ddr && for f in v3-*; do mv "$f" "${f#v3-}"; done)
 ```
@@ -287,12 +291,19 @@ git -C u-boot checkout --detach <base>
 git add u-boot
 ```
 
-The `upstream-check` workflow tries the series on upstream `main` every week,
+The `upstream-check` workflow tries the series on upstream `next` every week,
 so drift is reported before a rebase is due.
 
 ## Status
 
-- RFC v2, tested on two BPI-F3 boards on v2027.01-rc5 with OpenSBI v1.9
+- **On the current base (`next`)** (2026-12-30) the SPL was tested on the 8 GiB
+  BPI-F3, from eMMC: 2666 MT/s by default, 3200 MT/s in the shell, and Linux
+  memory tests of 6000 MiB without errors. U-Boot proper on this base is only
+  build-tested, and the 16 GiB board was not tested on it. Also built: each
+  patch of the series, the shell with overrides, the legacy `ddr_fw.bin` path,
+  and the SpacemiT K3 board, whose SPL stays the same. The hardware tests below
+  were made on v2027.01-rc5; the code of the driver is the same.
+- v2, tested on two BPI-F3 boards on v2027.01-rc5 with OpenSBI v1.9
   (2026-12-27, 2400 MT/s):
   - both boot from eMMC boot0 (SPL and `u-boot.itb`) through UEFI and GRUB
     into the installed Arch Linux, which reports this U-Boot version;
@@ -314,9 +325,9 @@ so drift is reported before a rebase is due.
   `CONFIG_SPL_SPACEMIT_K1_DDR_OVERRIDE=y`, sets another rate; `CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS` prints CL, tRCD and
   the other DRAM timings.
 - The legacy `ddr_fw.bin` path (`CONFIG_SPL_SPACEMIT_K1_DDR` disabled) was
-  last build-tested on v2027.01-rc3.
+  last build-tested on `next` at `1f8da958b8a0`.
 - `git diff --check` is clean. `checkpatch.pl` gives one warning, "does
-  MAINTAINERS need updating?", on patch 1: the new files are listed in
+  MAINTAINERS need updating?", on patches 1, 4 and 5: the new files are listed in
   `board/spacemit/k1/MAINTAINERS`, which checkpatch does not read, and the
   top-level `RISC-V SPACEMIT` entry already matches them through
   `N: spacemit`.

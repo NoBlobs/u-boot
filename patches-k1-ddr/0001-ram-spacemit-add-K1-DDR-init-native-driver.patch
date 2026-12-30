@@ -1,7 +1,7 @@
-From 0f0345ac13c9261ab895883b96ab6b6b4786fd04 Mon Sep 17 00:00:00 2001
+From 70133b9c9d1498a9b9d17cdeb238f155941276d8 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Tue, 29 Dec 2026 02:19:01 -0300
-Subject: [RFC PATCH v2 1/5] ram: spacemit: add K1 DDR init native driver
+Subject: [PATCH v2 1/5] ram: spacemit: add K1 DDR init native driver
 
 Add a clean-room, GPL-2.0-or-later LPDDR4/4X DDR controller and PHY
 initialization driver for the SpacemiT K1 SoC in SPL, replacing the
@@ -28,10 +28,9 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
  board/spacemit/k1/MAINTAINERS        |   2 +
  drivers/Makefile                     |   1 +
- drivers/ram/Kconfig                  |   1 +
  drivers/ram/Makefile                 |   1 +
- drivers/ram/spacemit/Kconfig         |  94 ++++
- drivers/ram/spacemit/Makefile        |   9 +
+ drivers/ram/spacemit/Kconfig         |  95 ++++
+ drivers/ram/spacemit/Makefile        |   7 +
  drivers/ram/spacemit/k1_ddr_boot.c   | 307 +++++++++++++
  drivers/ram/spacemit/k1_ddr_boot.h   | 119 +++++
  drivers/ram/spacemit/k1_ddr_eye.c    | 517 ++++++++++++++++++++++
@@ -47,9 +46,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  drivers/ram/spacemit/k1_ddrt_priv.h  |  25 ++
  drivers/ram/spacemit/k1_ddrt_regs.h  | 278 ++++++++++++
  include/spacemit/k1_ddr.h            |  21 +
- 21 files changed, 3406 insertions(+)
- create mode 100644 drivers/ram/spacemit/Kconfig
- create mode 100644 drivers/ram/spacemit/Makefile
+ 20 files changed, 3404 insertions(+)
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.h
  create mode 100644 drivers/ram/spacemit/k1_ddr_eye.c
@@ -67,17 +64,17 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 include/spacemit/k1_ddr.h
 
 diff --git a/board/spacemit/k1/MAINTAINERS b/board/spacemit/k1/MAINTAINERS
-index 3fd97fb6ff..8d98fbe0b9 100644
+index 3fd97fb6f..7949a05d1 100644
 --- a/board/spacemit/k1/MAINTAINERS
 +++ b/board/spacemit/k1/MAINTAINERS
 @@ -14,3 +14,5 @@ F:	drivers/pci/pcie_dw_spacemit.c
  F:	drivers/pinctrl/spacemit/
  F:	drivers/power/pmic/pmic_spacemit_p1.c
  F:	drivers/power/regulator/spacemit_p1_regulator.c
-+F:	drivers/ram/spacemit/
++F:	drivers/ram/spacemit/k1_*
 +F:	include/spacemit/k1_ddr.h
 diff --git a/drivers/Makefile b/drivers/Makefile
-index ff6853b06a..af6606aac8 100644
+index ff6853b06..af6606aac 100644
 --- a/drivers/Makefile
 +++ b/drivers/Makefile
 @@ -66,6 +66,7 @@ obj-$(CONFIG_ARCH_IMX8M) += ddr/imx/imx8m/
@@ -88,35 +85,23 @@ index ff6853b06a..af6606aac8 100644
  obj-$(CONFIG_SPL_DM_RESET) += reset/
  obj-$(CONFIG_SPL_MUSB_NEW) += usb/musb-new/
  obj-$(CONFIG_SPL_USB_GADGET) += usb/gadget/
-diff --git a/drivers/ram/Kconfig b/drivers/ram/Kconfig
-index acd6d9cfd6..d3a4c6f8d2 100644
---- a/drivers/ram/Kconfig
-+++ b/drivers/ram/Kconfig
-@@ -145,6 +145,7 @@ source "drivers/ram/octeon/Kconfig"
- source "drivers/ram/renesas/Kconfig"
- source "drivers/ram/rockchip/Kconfig"
- source "drivers/ram/sifive/Kconfig"
-+source "drivers/ram/spacemit/Kconfig"
- source "drivers/ram/stm32mp1/Kconfig"
- source "drivers/ram/starfive/Kconfig"
- source "drivers/ram/sunxi/Kconfig"
 diff --git a/drivers/ram/Makefile b/drivers/ram/Makefile
-index 82afd5fcbc..54710b6c89 100644
+index e9c267420..fe7d019a8 100644
 --- a/drivers/ram/Makefile
 +++ b/drivers/ram/Makefile
-@@ -32,5 +32,6 @@ obj-$(CONFIG_ARCH_RENESAS) += renesas/
- obj-$(CONFIG_CADENCE_DDR_CTRL) += cadence/
+@@ -21,6 +21,7 @@ obj-$(CONFIG_IMXRT_SDRAM) += imxrt_sdram.o
  
+ obj-$(CONFIG_RAM_SIFIVE) += sifive/
  ifdef CONFIG_XPL_BUILD
 +obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += spacemit/
- obj-$(CONFIG_SPL_THEAD_TH1520_DDR) += thead/
+ obj-$(CONFIG_SPL_SPACEMIT_K3_DDR) += spacemit/
+ obj-$(CONFIG_SPL_STARFIVE_DDR) += starfive/
  endif
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
-new file mode 100644
-index 0000000000..100d169484
---- /dev/null
+index 8f45c9622..d6180b244 100644
+--- a/drivers/ram/spacemit/Kconfig
 +++ b/drivers/ram/spacemit/Kconfig
-@@ -0,0 +1,94 @@
+@@ -1,3 +1,98 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +
 +config SPL_SPACEMIT_K1_DDR
@@ -211,14 +196,17 @@ index 0000000000..100d169484
 +	  and one mode register read.
 +
 +	  If unsure, say N.
-diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
-new file mode 100644
-index 0000000000..9ff0d06b23
---- /dev/null
-+++ b/drivers/ram/spacemit/Makefile
-@@ -0,0 +1,9 @@
-+# SPDX-License-Identifier: GPL-2.0-or-later
 +
+ config SPL_SPACEMIT_K3_DDR
+ 	bool "SpacemiT K3 DDR controller support"
+ 	depends on SPL_RAM && SPACEMIT_K3
+diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
+index 0db2546cf..ea92ad6df 100644
+--- a/drivers/ram/spacemit/Makefile
++++ b/drivers/ram/spacemit/Makefile
+@@ -1,3 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ 
 +obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
 +	k1_ddr_tables.o \
 +	k1_ddr_init.o \
@@ -226,9 +214,10 @@ index 0000000000..9ff0d06b23
 +	k1_ddr_eye.o \
 +	k1_ddr_boot.o \
 +	k1_ddr_spl.o
+ obj-$(CONFIG_SPL_SPACEMIT_K3_DDR) += k3/
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
 new file mode 100644
-index 0000000000..60edafc1b3
+index 000000000..60edafc1b
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.c
 @@ -0,0 +1,307 @@
@@ -541,7 +530,7 @@ index 0000000000..60edafc1b3
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.h b/drivers/ram/spacemit/k1_ddr_boot.h
 new file mode 100644
-index 0000000000..3199135a9b
+index 000000000..3199135a9
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_boot.h
 @@ -0,0 +1,119 @@
@@ -666,7 +655,7 @@ index 0000000000..3199135a9b
 +#endif /* K1_DDR_BOOT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
 new file mode 100644
-index 0000000000..e604e39e83
+index 000000000..e604e39e8
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
 @@ -0,0 +1,517 @@
@@ -1189,7 +1178,7 @@ index 0000000000..e604e39e83
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.h b/drivers/ram/spacemit/k1_ddr_eye.h
 new file mode 100644
-index 0000000000..54549b33d3
+index 000000000..54549b33d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_eye.h
 @@ -0,0 +1,32 @@
@@ -1227,7 +1216,7 @@ index 0000000000..54549b33d3
 +#endif /* K1_DDR_EYE_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
 new file mode 100644
-index 0000000000..28b1b479e9
+index 000000000..28b1b479e
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.c
 @@ -0,0 +1,628 @@
@@ -1861,7 +1850,7 @@ index 0000000000..28b1b479e9
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_init.h b/drivers/ram/spacemit/k1_ddr_init.h
 new file mode 100644
-index 0000000000..a1c89e66de
+index 000000000..a1c89e66d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_init.h
 @@ -0,0 +1,69 @@
@@ -1936,7 +1925,7 @@ index 0000000000..a1c89e66de
 +#endif /* K1_DDR_INIT_H */
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
 new file mode 100644
-index 0000000000..9f5f28cd31
+index 000000000..9f5f28cd3
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
 @@ -0,0 +1,217 @@
@@ -2159,7 +2148,7 @@ index 0000000000..9f5f28cd31
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.c b/drivers/ram/spacemit/k1_ddr_tables.c
 new file mode 100644
-index 0000000000..e85344b640
+index 000000000..e85344b64
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.c
 @@ -0,0 +1,216 @@
@@ -2381,7 +2370,7 @@ index 0000000000..e85344b640
 +};
 diff --git a/drivers/ram/spacemit/k1_ddr_tables.h b/drivers/ram/spacemit/k1_ddr_tables.h
 new file mode 100644
-index 0000000000..fbdc067de4
+index 000000000..fbdc067de
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tables.h
 @@ -0,0 +1,86 @@
@@ -2473,7 +2462,7 @@ index 0000000000..fbdc067de4
 +#endif /* K1_DDR_TABLES_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt.c b/drivers/ram/spacemit/k1_ddrt.c
 new file mode 100644
-index 0000000000..1ac51701d5
+index 000000000..1ac51701d
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.c
 @@ -0,0 +1,627 @@
@@ -3106,7 +3095,7 @@ index 0000000000..1ac51701d5
 +}
 diff --git a/drivers/ram/spacemit/k1_ddrt.h b/drivers/ram/spacemit/k1_ddrt.h
 new file mode 100644
-index 0000000000..97a1933405
+index 000000000..97a193340
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt.h
 @@ -0,0 +1,116 @@
@@ -3228,7 +3217,7 @@ index 0000000000..97a1933405
 +#endif /* K1_DDRT_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_io.h b/drivers/ram/spacemit/k1_ddrt_io.h
 new file mode 100644
-index 0000000000..540b305d6e
+index 000000000..540b305d6
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_io.h
 @@ -0,0 +1,40 @@
@@ -3274,7 +3263,7 @@ index 0000000000..540b305d6e
 +#endif /* K1_DDRT_IO_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_priv.h b/drivers/ram/spacemit/k1_ddrt_priv.h
 new file mode 100644
-index 0000000000..63efde5efa
+index 000000000..63efde5ef
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_priv.h
 @@ -0,0 +1,25 @@
@@ -3305,7 +3294,7 @@ index 0000000000..63efde5efa
 +#endif /* K1_DDRT_PRIV_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt_regs.h b/drivers/ram/spacemit/k1_ddrt_regs.h
 new file mode 100644
-index 0000000000..897aea784d
+index 000000000..897aea784
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddrt_regs.h
 @@ -0,0 +1,278 @@
@@ -3589,7 +3578,7 @@ index 0000000000..897aea784d
 +#endif /* K1_DDRT_REGS_H */
 diff --git a/include/spacemit/k1_ddr.h b/include/spacemit/k1_ddr.h
 new file mode 100644
-index 0000000000..e9ac258b93
+index 000000000..e9ac258b9
 --- /dev/null
 +++ b/include/spacemit/k1_ddr.h
 @@ -0,0 +1,21 @@

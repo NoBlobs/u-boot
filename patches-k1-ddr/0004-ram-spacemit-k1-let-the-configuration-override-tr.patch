@@ -1,7 +1,7 @@
-From f6f57c78d79ca8cd607e3d05df34a91401be8dcb Mon Sep 17 00:00:00 2001
+From 3de9d14cbed3baf61dae8b6b2ea2136b326cb044 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Tue, 29 Dec 2026 02:33:02 -0300
-Subject: [RFC PATCH v2 4/5] ram: spacemit: k1: let the configuration override
+Subject: [PATCH v2 4/5] ram: spacemit: k1: let the configuration override
  training values
 
 Boards and DRAM parts may need values that are not in the tables of the
@@ -39,7 +39,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 drivers/ram/spacemit/k1_ddr_tune.h
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 11fc758a83..a652f8bc89 100644
+index 11fc758a8..a652f8bc8 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -226,8 +226,9 @@ To walk through the key lines:
@@ -99,7 +99,7 @@ index 11fc758a83..a652f8bc89 100644
  ~~~~~~~~~~~
  
 diff --git a/drivers/ram/spacemit/Kconfig b/drivers/ram/spacemit/Kconfig
-index 100d169484..01631a6347 100644
+index d6180b244..d276cd27f 100644
 --- a/drivers/ram/spacemit/Kconfig
 +++ b/drivers/ram/spacemit/Kconfig
 @@ -23,14 +23,17 @@ config SPL_SPACEMIT_K1_DDR_OVERRIDE
@@ -122,11 +122,10 @@ index 100d169484..01631a6347 100644
  
  	  If the training fails, SPL retries at the next lower rate of
  	  2666, 2400, 2133, 1333, 1200 and 1066.
-@@ -92,3 +95,213 @@ config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
- 	  and one mode register read.
+@@ -93,6 +96,216 @@ config SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS
  
  	  If unsure, say N.
-+
+ 
 +menu "Values that replace the ones of the K1 DDR driver"
 +	visible if SPL_SPACEMIT_K1_DDR_OVERRIDE
 +	depends on SPL_SPACEMIT_K1_DDR
@@ -336,18 +335,23 @@ index 100d169484..01631a6347 100644
 +config SPL_SPACEMIT_K1_DDR_TUNE
 +	def_bool y
 +	depends on SPL_SPACEMIT_K1_DDR_OVERRIDE
++
+ config SPL_SPACEMIT_K3_DDR
+ 	bool "SpacemiT K3 DDR controller support"
+ 	depends on SPL_RAM && SPACEMIT_K3
 diff --git a/drivers/ram/spacemit/Makefile b/drivers/ram/spacemit/Makefile
-index 9ff0d06b23..191a017f11 100644
+index ea92ad6df..f40b081ea 100644
 --- a/drivers/ram/spacemit/Makefile
 +++ b/drivers/ram/spacemit/Makefile
-@@ -7,3 +7,5 @@ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
+@@ -7,4 +7,6 @@ obj-$(CONFIG_SPL_SPACEMIT_K1_DDR) += \
  	k1_ddr_eye.o \
  	k1_ddr_boot.o \
  	k1_ddr_spl.o
 +
 +obj-$(CONFIG_SPL_SPACEMIT_K1_DDR_TUNE) += k1_ddr_tune.o
+ obj-$(CONFIG_SPL_SPACEMIT_K3_DDR) += k3/
 diff --git a/drivers/ram/spacemit/k1_ddr_boot.c b/drivers/ram/spacemit/k1_ddr_boot.c
-index 60edafc1b3..f5aa8a2e3e 100644
+index 60edafc1b..f5aa8a2e3 100644
 --- a/drivers/ram/spacemit/k1_ddr_boot.c
 +++ b/drivers/ram/spacemit/k1_ddr_boot.c
 @@ -6,6 +6,7 @@
@@ -398,7 +402,7 @@ index 60edafc1b3..f5aa8a2e3e 100644
  		if (rc)
  			return k1_boot_end(&b, rc, K1_STEP_DFC);
 diff --git a/drivers/ram/spacemit/k1_ddr_eye.c b/drivers/ram/spacemit/k1_ddr_eye.c
-index e604e39e83..467c02d86a 100644
+index e604e39e8..467c02d86 100644
 --- a/drivers/ram/spacemit/k1_ddr_eye.c
 +++ b/drivers/ram/spacemit/k1_ddr_eye.c
 @@ -16,6 +16,7 @@
@@ -480,7 +484,7 @@ index e604e39e83..467c02d86a 100644
  
  static u32 k1_eye_train_rank(u32 *mem,
 diff --git a/drivers/ram/spacemit/k1_ddr_init.c b/drivers/ram/spacemit/k1_ddr_init.c
-index 28b1b479e9..8108394c9d 100644
+index 28b1b479e..8108394c9 100644
 --- a/drivers/ram/spacemit/k1_ddr_init.c
 +++ b/drivers/ram/spacemit/k1_ddr_init.c
 @@ -6,6 +6,7 @@
@@ -532,7 +536,7 @@ index 28b1b479e9..8108394c9d 100644
  			if (off == K1_MC_FREQ)
  				v &= ~K1_FREQ_SEL_MASK;
 diff --git a/drivers/ram/spacemit/k1_ddr_spl.c b/drivers/ram/spacemit/k1_ddr_spl.c
-index 9f5f28cd31..db3c0239f9 100644
+index 9f5f28cd3..db3c0239f 100644
 --- a/drivers/ram/spacemit/k1_ddr_spl.c
 +++ b/drivers/ram/spacemit/k1_ddr_spl.c
 @@ -10,14 +10,29 @@
@@ -680,7 +684,7 @@ index 9f5f28cd31..db3c0239f9 100644
  	if (IS_ENABLED(CONFIG_SPL_SPACEMIT_K1_DDR_SHOW_TIMINGS))
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.c b/drivers/ram/spacemit/k1_ddr_tune.c
 new file mode 100644
-index 0000000000..72ef5a0ec3
+index 000000000..72ef5a0ec
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tune.c
 @@ -0,0 +1,566 @@
@@ -1252,7 +1256,7 @@ index 0000000000..72ef5a0ec3
 +}
 diff --git a/drivers/ram/spacemit/k1_ddr_tune.h b/drivers/ram/spacemit/k1_ddr_tune.h
 new file mode 100644
-index 0000000000..d8a3d46cd3
+index 000000000..d8a3d46cd
 --- /dev/null
 +++ b/drivers/ram/spacemit/k1_ddr_tune.h
 @@ -0,0 +1,139 @@
@@ -1396,7 +1400,7 @@ index 0000000000..d8a3d46cd3
 +
 +#endif /* K1_DDR_TUNE_H */
 diff --git a/drivers/ram/spacemit/k1_ddrt.c b/drivers/ram/spacemit/k1_ddrt.c
-index 1ac51701d5..868fa5f088 100644
+index 1ac51701d..868fa5f08 100644
 --- a/drivers/ram/spacemit/k1_ddrt.c
 +++ b/drivers/ram/spacemit/k1_ddrt.c
 @@ -10,6 +10,7 @@

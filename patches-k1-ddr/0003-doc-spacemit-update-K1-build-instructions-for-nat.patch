@@ -1,8 +1,8 @@
-From 5d41f5089efe4e9593a74cddadc9c1dbc31def7f Mon Sep 17 00:00:00 2001
+From 644f4d120aee5eff20047090f5605d9e5cc3a5c1 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Tue, 29 Dec 2026 02:19:02 -0300
-Subject: [RFC PATCH v2 3/5] doc: spacemit: update K1 build instructions for
- native DDR init
+Subject: [PATCH v2 3/5] doc: spacemit: update K1 build instructions for native
+ DDR init
 
 Update doc/board/spacemit/k1-spl.rst to reflect that SpacemiT K1 SPL
 builds now use the native open-source DDR driver
@@ -17,7 +17,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  1 file changed, 41 insertions(+), 27 deletions(-)
 
 diff --git a/doc/board/spacemit/k1-spl.rst b/doc/board/spacemit/k1-spl.rst
-index 69ebfc5ccb..11fc758a83 100644
+index 69ebfc5cc..11fc758a8 100644
 --- a/doc/board/spacemit/k1-spl.rst
 +++ b/doc/board/spacemit/k1-spl.rst
 @@ -60,18 +60,18 @@ Default baudrate: 115200.

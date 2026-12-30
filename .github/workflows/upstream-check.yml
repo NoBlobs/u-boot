@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Weekly: try the series on upstream U-Boot main and build it, so drift
-# against mainline is visible before the next rebase. Failure here does not
+# Weekly: try the series on upstream U-Boot next and build it, so drift
+# against it is visible before the next rebase. Failure here does not
 # mean the pinned build is broken; it means the patches need a rebase.
 name: upstream-check
 
@@ -11,7 +11,7 @@ on:
     inputs:
       ref:
         description: upstream ref to apply on
-        default: main
+        default: next
 
 permissions:
   contents: read
@@ -38,8 +38,8 @@ jobs:
       - name: Apply series on upstream
         run: |
           ref="${{ inputs.ref }}"
-          ./apply.sh "${ref:-main}" || {
-            echo "::error::series does not apply on upstream ${ref:-main}"
+          ./apply.sh "${ref:-next}" || {
+            echo "::error::series does not apply on upstream ${ref:-next}"
             git -C build/u-boot am --show-current-patch=diff | head -n 40 || true
             git -C build/u-boot diff --name-only --diff-filter=U || true
             exit 1

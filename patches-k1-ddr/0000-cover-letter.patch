@@ -1,19 +1,23 @@
-From 841f1b58ae087e60c10e653c7ee8fbb48fe1ff07 Mon Sep 17 00:00:00 2001
+From 230ce8a30938cead3cd029223db43c87dd70159a Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Tue, 1 Dec 2026 11:48:11 -0300
-Subject: [RFC PATCH v2 0/5] ram: spacemit: add native open-source K1 DDR init driver
+Date: Wed, 30 Dec 2026 08:43:29 -0300
+Subject: [PATCH v2 0/5] ram: spacemit: add native open-source K1 DDR init driver
 
-This RFC series adds a clean-room, GPL-2.0-or-later LPDDR4/4X DDR
+This series adds a clean-room, GPL-2.0-or-later LPDDR4/4X DDR
 controller and PHY initialization driver for the SpacemiT K1 SoC in
 U-Boot SPL, removing the requirement for the external proprietary
 ddr_fw.bin binary blob.
 
-Hardware documentation and clean-room specification:
+Hardware and driver documentation:
   https://github.com/NoBlobs/SpacemiT_K1_DDR
 
 Changes in v2:
-- Rebased on v2027.01-rc5; patch 3/5 drops the vdd_1v8_mmc line from the
-  sample SPL log, as upstream did.
+- Rebased on next. The K3 DDR driver is there now, in the same directory:
+  the K1 options and objects are added next to its own ones.
+- Patch 1/5: the MAINTAINERS entry covers only the k1_* files of
+  drivers/ram/spacemit/.
+- Patch 3/5 drops the vdd_1v8_mmc line from the sample SPL log, as
+  upstream did.
 - Patch 1/5: removed the trailing blank line at end of file in Kconfig,
   Makefile, k1_ddr_spl.c, k1_ddrt_io.h and k1_ddr.h; moved long log
   format strings to their own line (checkpatch line length).
@@ -84,6 +88,12 @@ Summary of changes:
 - Patch 5/5 adds the DDR shell. It makes SPL about 18 KiB larger.
 
 Testing:
+- On next, this version, with the SPL booting from eMMC on the 8 GiB
+  BPI-F3: 2666 MT/s by default, 3200 MT/s and "stress" in the shell, and
+  one-minute Linux tests of 6000 MiB at 2666 MT/s, without errors. The
+  16 GiB board was not tested on next, and U-Boot proper was an older
+  build. Each patch was built, and the K3 SPL is unchanged.
+- The tests below were made on v2027.01-rc5 or older.
 - Banana Pi BPI-F3 (8 GiB Samsung LPDDR4X, dual-rank x8) and
   Banana Pi BPI-F3 (16 GiB Micron LPDDR4X, dual-rank x8) across
   1066..2666 MT/s.
@@ -123,7 +133,7 @@ Testing:
 
 Questions for reviewers:
 1. Should CONFIG_SPL_SPACEMIT_K1_DDR be called directly from
-   board/spacemit/k1/spl.c as in this RFC, or converted to a UCLASS_RAM
+   board/spacemit/k1/spl.c as in this series, or converted to a UCLASS_RAM
    DM driver with a DT node?
 2. Should the legacy external ddr_fw.bin path remain behind Kconfig
    during transition, or be removed?
@@ -145,10 +155,9 @@ Thalles Campagnani (5):
  configs/spacemit_k1_defconfig             |   1 +
  doc/board/spacemit/k1-spl.rst             | 191 ++++-
  drivers/Makefile                          |   1 +
- drivers/ram/Kconfig                       |   1 +
  drivers/ram/Makefile                      |   1 +
- drivers/ram/spacemit/Kconfig              | 697 +++++++++++++++++
- drivers/ram/spacemit/Makefile             |  16 +
+ drivers/ram/spacemit/Kconfig              | 699 +++++++++++++++++
+ drivers/ram/spacemit/Makefile             |  14 +
  drivers/ram/spacemit/k1_ddr_boot.c        | 325 ++++++++
  drivers/ram/spacemit/k1_ddr_boot.h        | 119 +++
  drivers/ram/spacemit/k1_ddr_diag.c        | 879 ++++++++++++++++++++++
@@ -170,9 +179,7 @@ Thalles Campagnani (5):
  drivers/ram/spacemit/k1_ddrt_priv.h       |  25 +
  drivers/ram/spacemit/k1_ddrt_regs.h       | 278 +++++++
  include/spacemit/k1_ddr.h                 |  21 +
- 33 files changed, 6631 insertions(+), 35 deletions(-)
- create mode 100644 drivers/ram/spacemit/Kconfig
- create mode 100644 drivers/ram/spacemit/Makefile
+ 32 files changed, 6630 insertions(+), 35 deletions(-)
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.c
  create mode 100644 drivers/ram/spacemit/k1_ddr_boot.h
  create mode 100644 drivers/ram/spacemit/k1_ddr_diag.c
@@ -196,7 +203,7 @@ Thalles Campagnani (5):
  create mode 100644 include/spacemit/k1_ddr.h
 
 
-base-commit: 904d52b8cc8ae5e7983fc2a328a1fde200702c93
+base-commit: 1f8da958b8a043e343d6e4e20cde117f9b456116
 -- 
 2.47.3
 
